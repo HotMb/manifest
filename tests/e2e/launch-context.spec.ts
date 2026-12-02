@@ -4,14 +4,14 @@ import { mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 type LaunchTestState = { project: M0Project; commits: number; modelCalls: number; reports: string[] };
-type LaunchTestWindow = Window & { __manifestLaunchTest: { state(): LaunchTestState; emit(context: EditorLaunchContext): void; resumeCommits(): void } };
+type LaunchTestWindow = Window & { __manifestLaunchTest: { state(): LaunchTestState; emit(context: EditorLaunchContext): void; resumeCommits(): void; resumeReports(): void } };
 
 const blackLaunch: EditorLaunchContext = {
   id: 'launch-black', projectId: 'project-m0', baseDraftVersion: 0,
   userRequest: 'Ouvre l’éditeur Manifest et affiche un fond noir.', backgroundColor: '#000000',
 };
 
-async function installLaunchTransport(page: Page, launch: EditorLaunchContext, options: { existingHero?: boolean; draftVersion?: number; configuredModel?: boolean; autoModel?: boolean; holdCommits?: boolean; lockedTheme?: boolean; embeddedLayout?: boolean; reportResult?: 'sent' | 'uncertain' } = {}) {
+async function installLaunchTransport(page: Page, launch: EditorLaunchContext, options: { existingHero?: boolean; draftVersion?: number; configuredModel?: boolean; autoModel?: boolean; holdCommits?: boolean; lockedTheme?: boolean; embeddedLayout?: boolean; holdReports?: boolean; reportResult?: 'sent' | 'uncertain' } = {}) {
   // Simulate only the host boundary. The real Editor and shared document operations execute.
   // No provider API or native conversation is consulted by this fixture.
   await page.route('**/packages/host-adapters/src/index.ts*', (route) => route.fulfill({ contentType: 'text/javascript', body: `
@@ -26,15 +26,17 @@ async function installLaunchTransport(page: Page, launch: EditorLaunchContext, o
     project.contentHash = await hashSnapshot(project.snapshot);
     let holdCommits = ${Boolean(options.holdCommits)};
     const waitingCommits = [];
+    const waitingReports = [];
     const listeners = new Set();
     window.__manifestLaunchTest = {
       state: () => structuredClone({ project, commits, modelCalls, reports }),
       emit: (context) => { latest = structuredClone(context); for (const listener of listeners) listener(structuredClone(latest)); },
-      resumeCommits: () => { holdCommits = false; for (const resolve of waitingCommits.splice(0)) resolve(); }
+      resumeCommits: () => { holdCommits = false; for (const resolve of waitingCommits.splice(0)) resolve(); },
+      resumeReports: () => { for (const resolve of waitingReports.splice(0)) resolve(); }
     };
     export function createBrowserTransport() { return {
       kind: 'mcp', read: async () => structuredClone(project),
-      sendReport: async (report) => { reports.push(report); return { status: ${JSON.stringify(options.reportResult ?? 'sent')} }; },
+      sendReport: async (report) => { reports.push(report); if (${Boolean(options.holdReports)}) await new Promise((resolve) => waitingReports.push(resolve)); return { status: ${JSON.stringify(options.reportResult ?? 'sent')} }; },
       subscribeLaunchContext(listener) { listeners.add(listener); listener(structuredClone(latest)); return () => listeners.delete(listener); },
       readProviderRegistry: async () => ${Boolean(options.configuredModel)} ? ({ schemaVersion: 1, providers: [{ id:'openai', label:'Fournisseur simulé de test', protocol:'openai-responses', status:'configured', supportsBYOK:false, secretConfigured:true, models:[{id:'launch-test-model',label:'Modèle simulé de test',providerId:'openai',capabilities:['structured-output']}]}] }) : disconnectedProviderRegistry(),
       getChatGPTAuthStatus: async () => ${Boolean(options.configuredModel)} ? ({ status:'connected', usageMode:'chatgpt-plan' }) : ({ status:'disconnected', usageMode:'none' }),
@@ -104,6 +106,29 @@ for (const result of ['sent', 'uncertain'] as const) test(`le rapport figé emp�
     await expect(report.getByRole('status')).toContainText('doublon');
     await expect(report.getByRole('button', { name: 'Transmettre au chat' })).toBeEnabled();
   }
+});
+
+test('un ancien envoi ne verrouille pas le nouveau rapport ouvert', async ({ page }) => {
+  await installLaunchTransport(page, { id: 'report-race', projectId: 'project-m0', baseDraftVersion: 0 }, { holdReports: true });
+  await expect(page.getByText('Connecté à l’hôte · stockage temporaire, perdu au redémarrage du serveur')).toBeVisible();
+  const input = page.getByRole('textbox', { name: 'Description de la page', exact: true });
+  await input.fill('Créer une carte bleue');
+  await expect(page.getByText('Pistes locales prêtes')).toBeVisible({ timeout: 10000 });
+  await input.fill('Créer une carte bleue\n/validate');
+  await input.press('Enter');
+  const report = page.getByRole('dialog', { name: 'Rapport & version' });
+  await expect(report.getByText('Relis les données du rapport avant de le transmettre : la détection automatique ne reconnaît pas tous les secrets ni toutes les informations sensibles.')).toBeVisible();
+  await report.getByRole('button', { name: 'Transmettre au chat' }).click();
+  await expect.poll(async () => (await state(page)).reports.length).toBe(1);
+  await report.getByRole('button', { name: 'Fermer le rapport' }).click();
+  await input.fill('Créer une carte verte');
+  await expect(page.getByText('Pistes locales prêtes')).toBeVisible({ timeout: 10000 });
+  await input.fill('Créer une carte verte\n/validate');
+  await input.press('Enter');
+  await expect(report.getByText('Créer une carte verte', { exact: true })).toBeVisible();
+  await page.evaluate(() => (window as LaunchTestWindow).__manifestLaunchTest.resumeReports());
+  await expect(report.getByRole('button', { name: 'Transmettre au chat' })).toBeEnabled();
+  await expect(report.getByRole('status')).not.toContainText('Rapport transmis');
 });
 
 test('le chat préremplit la demande et affiche un fond noir annulable sans modifier la base', async ({ page }) => {

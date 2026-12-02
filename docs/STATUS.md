@@ -1,5 +1,11 @@
 # Manifest — suivi du projet
 
+## Reprise — fiabilité du rapport et stockage expérimental
+
+- Une réponse tardive de transmission est maintenant associée au rapport envoyé, sans verrouiller un autre rapport ouvert entre-temps. Le test navigateur à réponse différée passe. L'interface précise que le brouillon MCP reste temporaire et que le filtre de secrets n'est pas exhaustif.
+- Un `LocalProjectStore` expérimental, non branché au serveur, conserve le projet et les reçus sur disque. Cinq tests couvrent nouvelle instance, conflits de versions, corruption, verrou existant et disparition pendant une session. Il ne prouve ni isolation Windows, ni verrouillage multiprocessus réel, ni reprise après crash ; les données sont en clair et la croissance des reçus reste à maîtriser. Le prototype ne doit pas être activé avant résolution de ces points et adaptation du contrat MCP.
+- Dans un nouveau chat Chrome, la recherche de plugins n'a pas proposé Manifest. Le chargement de la release privée dans cet hôte reste non démontré. La release publiée 0.2.2 ne contient pas les correctifs de cette reprise. ARC-01 reste bloqué ; aucune version complète ou durable n'est revendiquée.
+
 ## Rapport /validate — essai 0.2.2
 
 - `/validate` sur une ligne séparée puis Entrée prépare un rapport figé du contenu visible. La copie, le téléchargement et la demande explicite de transmission à l'hôte sont disponibles ; les résultats refusé, indisponible et incertain restent visibles. Aucun renvoi automatique après résultat incertain.
