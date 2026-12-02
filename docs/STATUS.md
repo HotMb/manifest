@@ -1,5 +1,11 @@
 # Manifest — suivi du projet
 
+## Reprise — accès Chrome, rapport et stockage
+
+- Le plugin privé 0.2.2 lance un serveur stdio local ; sa publication sur le compte ne rend pas ce processus disponible dans ChatGPT sur Chrome. Le transport HTTP actuel est limité au loopback et n'est pas un serveur distant authentifié. La voie Web demande un hébergement HTTPS, une authentification adaptée et une isolation des utilisateurs et projets ; aucune exposition publique n'a été effectuée.
+- Le message de transmission comprend une instruction de génération explicite et un rapport réduit relisible ; le hash est nommé `confirmedDraftHash` pour le distinguer d'un candidat visible. Les tests navigateur sont simulés ; aucune transmission réelle n'est attestée. Le filtre de secrets et le verrou anti-doublon restent limités.
+- Le store expérimental inactif détecte une disparition après redémarrage, limite son fichier à 8 Mio, refuse les liens et passe les tests de concurrence multiprocessus et d'échec de première écriture. Les permissions Windows, la reprise après crash et la durabilité après coupure restent non qualifiées. Aucune sauvegarde durable n'est annoncée.
+
 ## Reprise — fiabilité du rapport et stockage expérimental
 
 - Une réponse tardive de transmission est maintenant associée au rapport envoyé, sans verrouiller un autre rapport ouvert entre-temps. Le test navigateur à réponse différée passe. L'interface précise que le brouillon MCP reste temporaire et que le filtre de secrets n'est pas exhaustif.

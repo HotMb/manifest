@@ -99,7 +99,14 @@ for (const result of ['sent', 'uncertain'] as const) test(`le rapport figé emp�
   await report.getByRole('button', { name: 'Transmettre au chat' }).click();
   const sent = await state(page);
   expect(sent.reports).toHaveLength(1);
-  expect(JSON.parse(sent.reports[0]!).brief.description).toBe('Créer une carte bleue');
+  const message = JSON.parse(sent.reports[0]!);
+  expect(message.instruction).toContain('Construis l’application');
+  expect(message.instruction).toContain('sans révision durable approuvée');
+  expect(message.report.brief.description).toBe('Créer une carte bleue');
+  expect(message.report.visibleSnapshot).toBeTruthy();
+  expect(message.report.workingCopy).toBeUndefined();
+  expect(message.report.brief.receivedFromChat).toBeUndefined();
+  expect(message.report.project.snapshot).toBeUndefined();
   await expect(report.getByRole('button', { name: 'Transmettre au chat' })).toBeDisabled();
   if (result === 'uncertain') {
     await report.getByRole('button', { name: 'Autoriser un nouvel envoi' }).click();
@@ -117,7 +124,7 @@ test('un ancien envoi ne verrouille pas le nouveau rapport ouvert', async ({ pag
   await input.fill('Créer une carte bleue\n/validate');
   await input.press('Enter');
   const report = page.getByRole('dialog', { name: 'Rapport & version' });
-  await expect(report.getByText('Relis les données du rapport avant de le transmettre : la détection automatique ne reconnaît pas tous les secrets ni toutes les informations sensibles.')).toBeVisible();
+  await expect(report.getByText(/Après rechargement, la protection contre les doublons repart à zéro/)).toBeVisible();
   await report.getByRole('button', { name: 'Transmettre au chat' }).click();
   await expect.poll(async () => (await state(page)).reports.length).toBe(1);
   await report.getByRole('button', { name: 'Fermer le rapport' }).click();
@@ -129,6 +136,23 @@ test('un ancien envoi ne verrouille pas le nouveau rapport ouvert', async ({ pag
   await page.evaluate(() => (window as LaunchTestWindow).__manifestLaunchTest.resumeReports());
   await expect(report.getByRole('button', { name: 'Transmettre au chat' })).toBeEnabled();
   await expect(report.getByRole('status')).not.toContainText('Rapport transmis');
+});
+
+test('le hash envoyé identifie le brouillon confirmé et non le candidat visible', async ({ page }) => {
+  await installLaunchTransport(page, blackLaunch);
+  await expect(page.getByRole('button', { name: 'Conserver le fond', exact: true })).toBeVisible();
+  const before = await state(page);
+  await expect(page.locator('.canvas-frame')).toHaveCSS('background-color', 'rgb(0, 0, 0)');
+  await page.getByRole('button', { name: 'Préparer le rapport' }).click();
+  const report = page.getByRole('dialog', { name: 'Rapport & version' });
+  await report.getByRole('button', { name: 'Transmettre au chat' }).click();
+  const sent = await state(page);
+  const message = JSON.parse(sent.reports[0]!);
+  expect(message.report.project.confirmedDraftHash).toBe(before.project.contentHash);
+  expect(message.report.project.confirmedDraftVersion).toBe(before.project.draftVersion);
+  expect(message.report.project.contentHash).toBeUndefined();
+  expect(message.report.visibleSnapshot.theme.tokens['color.background'].value.toLowerCase()).toBe('#000000');
+  expect(before.project.snapshot.theme.tokens['color.background'].value.toLowerCase()).toBe('#ffffff');
 });
 
 test('le chat préremplit la demande et affiche un fond noir annulable sans modifier la base', async ({ page }) => {

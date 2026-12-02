@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
@@ -74,24 +74,31 @@ export class MemoryProjectStore {
 /** Local single-project store. A lock serializes separate MCP processes; a
  * leftover lock after a crash requires explicit recovery, never silent deletion. */
 export class LocalProjectStore extends MemoryProjectStore {
+  private static readonly maxBytes = 8 * 1024 * 1024;
   private readonly file: string;
   private readonly lock: string;
+  private readonly initialized: string;
   private observedFile = false;
-  constructor(directory: string) {
+  private ownsLock = false;
+  constructor(directory: string, private readonly renameFile: typeof renameSync = renameSync) {
     super();
     if (!directory) throw new Error('Répertoire de stockage Manifest absent.');
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     this.file = join(directory, 'project-m0.json');
     this.lock = join(directory, 'project-m0.lock');
+    this.initialized = join(directory, 'project-m0.initialized');
     this.load();
   }
 
   private load(): void {
     if (!existsSync(this.file)) {
-      if (this.observedFile) throw new Error('Brouillon local disparu : aucune réinitialisation automatique.');
+      if (!this.ownsLock && existsSync(this.lock) && existsSync(this.initialized)) throw new Error('Stockage Manifest occupé ou verrouillé : réessayer après vérification.');
+      if (this.observedFile || existsSync(this.initialized)) throw new Error('Brouillon local disparu : aucune réinitialisation automatique.');
       this.project = initialProject(); this.receipts.clear(); return;
     }
     this.observedFile = true;
+    const stat = lstatSync(this.file);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > LocalProjectStore.maxBytes) throw new Error('Brouillon local invalide ou trop volumineux : fichier conservé.');
     let data: unknown;
     try { data = JSON.parse(readFileSync(this.file, 'utf8')); } catch { throw new Error('Brouillon local illisible : fichier conservé, restauration manuelle requise.'); }
     if (!data || typeof data !== 'object') throw new Error('Brouillon local invalide : fichier conservé.');
@@ -116,20 +123,34 @@ export class LocalProjectStore extends MemoryProjectStore {
     let lockFd: number;
     try { lockFd = openSync(this.lock, 'wx', 0o600); }
     catch { throw new Error('Stockage Manifest occupé ou verrouillé : réessayer après vérification.'); }
+    this.ownsLock = true;
     let tmp: string | undefined;
+    let markerCreated = false;
+    let published = false;
     try {
       this.load();
       // Avoid virtual read reloading the state during the parent transaction.
       const result = super.commit(command);
       const content = JSON.stringify({ schemaVersion: 1, project: this.project, receipts: [...this.receipts] });
+      if (Buffer.byteLength(content, 'utf8') > LocalProjectStore.maxBytes) throw new M0Error('RATE_LIMITED', 'Stockage local plein : aucune modification enregistrée.');
+      // The durable marker precedes the first data write. If interrupted before
+      // rename, fail closed on restart rather than fabricate an empty project.
+      if (!existsSync(this.initialized)) {
+        const marker = openSync(this.initialized, 'wx', 0o600);
+        markerCreated = true;
+        try { writeFileSync(marker, 'manifest-local-store-v1\n'); fsyncSync(marker); } finally { closeSync(marker); }
+      }
       tmp = join(dirname(this.file), `project-m0-${randomUUID()}.tmp`);
       const fd = openSync(tmp, 'wx', 0o600);
       try { writeFileSync(fd, content, 'utf8'); fsyncSync(fd); } finally { closeSync(fd); }
-      renameSync(tmp, this.file); tmp = undefined; this.observedFile = true;
+      this.renameFile(tmp, this.file); published = true; tmp = undefined; this.observedFile = true;
       return result;
     } finally {
       if (tmp && existsSync(tmp)) unlinkSync(tmp);
-      closeSync(lockFd); unlinkSync(this.lock);
+      // On an observed first-write failure, remove only our own marker while
+      // still holding the lock. A process crash keeps it and fails closed.
+      if (markerCreated && !published && !existsSync(this.file) && existsSync(this.initialized)) unlinkSync(this.initialized);
+      closeSync(lockFd); unlinkSync(this.lock); this.ownsLock = false;
     }
   }
 }
