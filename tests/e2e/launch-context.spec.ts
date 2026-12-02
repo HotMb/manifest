@@ -3,20 +3,20 @@ import type { EditorLaunchContext, M0Project } from '@design-workbench/m0-contra
 import { mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-type LaunchTestState = { project: M0Project; commits: number; modelCalls: number };
-type LaunchTestWindow = Window & { __manifestLaunchTest: { state(): LaunchTestState; emit(context: EditorLaunchContext): void; resumeCommits(): void } };
+type LaunchTestState = { project: M0Project; commits: number; modelCalls: number; reports: string[] };
+type LaunchTestWindow = Window & { __manifestLaunchTest: { state(): LaunchTestState; emit(context: EditorLaunchContext): void; resumeCommits(): void; resumeReports(): void } };
 
 const blackLaunch: EditorLaunchContext = {
   id: 'launch-black', projectId: 'project-m0', baseDraftVersion: 0,
   userRequest: 'Ouvre l’éditeur Manifest et affiche un fond noir.', backgroundColor: '#000000',
 };
 
-async function installLaunchTransport(page: Page, launch: EditorLaunchContext, options: { existingHero?: boolean; draftVersion?: number; configuredModel?: boolean; autoModel?: boolean; holdCommits?: boolean; lockedTheme?: boolean } = {}) {
+async function installLaunchTransport(page: Page, launch: EditorLaunchContext, options: { existingHero?: boolean; draftVersion?: number; configuredModel?: boolean; autoModel?: boolean; holdCommits?: boolean; lockedTheme?: boolean; embeddedLayout?: boolean; holdReports?: boolean; reportResult?: 'sent' | 'uncertain' } = {}) {
   // Simulate only the host boundary. The real Editor and shared document operations execute.
   // No provider API or native conversation is consulted by this fixture.
   await page.route('**/packages/host-adapters/src/index.ts*', (route) => route.fulfill({ contentType: 'text/javascript', body: `
     import { initialProject, createHeroBlock, applyOperations, hashSnapshot, validateCommand, disconnectedProviderRegistry } from ${JSON.stringify(route.request().url().replace(/host-adapters\/src\/index\.ts.*$/, 'm0-contract/src/index.ts'))};
-    let project = initialProject(), latest = ${JSON.stringify(launch)}, commits = 0, modelCalls = 0, proposal;
+    let project = initialProject(), latest = ${JSON.stringify(launch)}, commits = 0, modelCalls = 0, proposal, reports = [];
     project.draftVersion = ${options.draftVersion ?? 0};
     if (${Boolean(options.existingHero)}) {
       const block = createHeroBlock(); block.props.title = 'Un contenu déjà conservé';
@@ -26,16 +26,20 @@ async function installLaunchTransport(page: Page, launch: EditorLaunchContext, o
     project.contentHash = await hashSnapshot(project.snapshot);
     let holdCommits = ${Boolean(options.holdCommits)};
     const waitingCommits = [];
+    const waitingReports = [];
     const listeners = new Set();
     window.__manifestLaunchTest = {
-      state: () => structuredClone({ project, commits, modelCalls }),
+      state: () => structuredClone({ project, commits, modelCalls, reports }),
       emit: (context) => { latest = structuredClone(context); for (const listener of listeners) listener(structuredClone(latest)); },
-      resumeCommits: () => { holdCommits = false; for (const resolve of waitingCommits.splice(0)) resolve(); }
+      resumeCommits: () => { holdCommits = false; for (const resolve of waitingCommits.splice(0)) resolve(); },
+      resumeReports: () => { for (const resolve of waitingReports.splice(0)) resolve(); }
     };
     export function createBrowserTransport() { return {
       kind: 'mcp', read: async () => structuredClone(project),
+      sendReport: async (report) => { reports.push(report); if (${Boolean(options.holdReports)}) await new Promise((resolve) => waitingReports.push(resolve)); return { status: ${JSON.stringify(options.reportResult ?? 'sent')} }; },
       subscribeLaunchContext(listener) { listeners.add(listener); listener(structuredClone(latest)); return () => listeners.delete(listener); },
       readProviderRegistry: async () => ${Boolean(options.configuredModel)} ? ({ schemaVersion: 1, providers: [{ id:'openai', label:'Fournisseur simulé de test', protocol:'openai-responses', status:'configured', supportsBYOK:false, secretConfigured:true, models:[{id:'launch-test-model',label:'Modèle simulé de test',providerId:'openai',capabilities:['structured-output']}]}] }) : disconnectedProviderRegistry(),
+      getChatGPTAuthStatus: async () => ${Boolean(options.configuredModel)} ? ({ status:'connected', usageMode:'chatgpt-plan' }) : ({ status:'disconnected', usageMode:'none' }),
       startSuggestion: async (request) => {
         modelCalls++;
         if (!${Boolean(options.autoModel)}) throw new Error('Le modèle de test ne doit pas être appelé dans ce scénario.');
@@ -69,7 +73,7 @@ async function installLaunchTransport(page: Page, launch: EditorLaunchContext, o
     sessionStorage.setItem(marker, 'done');
   }, resetMarker);
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await page.goto('/');
+  await page.goto(options.embeddedLayout ? '/?embedded=1' : '/');
   await expect(page.getByRole('textbox', { name: 'Description de la page', exact: true })).toBeVisible();
 }
 
@@ -80,6 +84,76 @@ async function state(page: Page) {
 async function emit(page: Page, context: EditorLaunchContext) {
   await page.evaluate((received) => (window as LaunchTestWindow).__manifestLaunchTest.emit(received), context);
 }
+
+for (const result of ['sent', 'uncertain'] as const) test(`le rapport figé empêche un doublon après ${result}`, async ({ page }) => {
+  await installLaunchTransport(page, { id: 'report-initial', projectId: 'project-m0', baseDraftVersion: 0 }, { reportResult: result });
+  const input = page.getByRole('textbox', { name: 'Description de la page', exact: true });
+  await input.fill('Créer une carte bleue');
+  await expect(page.getByText('Pistes locales prêtes')).toBeVisible({ timeout: 10000 });
+  await input.fill('Créer une carte bleue\n/validate');
+  await input.press('Enter');
+  const report = page.getByRole('dialog', { name: 'Rapport & version' });
+  await expect(report).toBeVisible();
+  await emit(page, { id: 'report-later', projectId: 'project-m0', baseDraftVersion: 0, userRequest: 'Une autre demande' });
+  await expect(report.getByText('Créer une carte bleue', { exact: true })).toBeVisible();
+  await report.getByRole('button', { name: 'Transmettre au chat' }).click();
+  const sent = await state(page);
+  expect(sent.reports).toHaveLength(1);
+  const message = JSON.parse(sent.reports[0]!);
+  expect(message.instruction).toContain('Construis l’application');
+  expect(message.instruction).toContain('sans révision durable approuvée');
+  expect(message.report.brief.description).toBe('Créer une carte bleue');
+  expect(message.report.visibleSnapshot).toBeTruthy();
+  expect(message.report.workingCopy).toBeUndefined();
+  expect(message.report.brief.receivedFromChat).toBeUndefined();
+  expect(message.report.project.snapshot).toBeUndefined();
+  await expect(report.getByRole('button', { name: 'Transmettre au chat' })).toBeDisabled();
+  if (result === 'uncertain') {
+    await report.getByRole('button', { name: 'Autoriser un nouvel envoi' }).click();
+    await expect(report.getByRole('status')).toContainText('doublon');
+    await expect(report.getByRole('button', { name: 'Transmettre au chat' })).toBeEnabled();
+  }
+});
+
+test('un ancien envoi ne verrouille pas le nouveau rapport ouvert', async ({ page }) => {
+  await installLaunchTransport(page, { id: 'report-race', projectId: 'project-m0', baseDraftVersion: 0 }, { holdReports: true });
+  await expect(page.getByText('Connecté à l’hôte · stockage temporaire, perdu au redémarrage du serveur')).toBeVisible();
+  const input = page.getByRole('textbox', { name: 'Description de la page', exact: true });
+  await input.fill('Créer une carte bleue');
+  await expect(page.getByText('Pistes locales prêtes')).toBeVisible({ timeout: 10000 });
+  await input.fill('Créer une carte bleue\n/validate');
+  await input.press('Enter');
+  const report = page.getByRole('dialog', { name: 'Rapport & version' });
+  await expect(report.getByText(/Après rechargement, la protection contre les doublons repart à zéro/)).toBeVisible();
+  await report.getByRole('button', { name: 'Transmettre au chat' }).click();
+  await expect.poll(async () => (await state(page)).reports.length).toBe(1);
+  await report.getByRole('button', { name: 'Fermer le rapport' }).click();
+  await input.fill('Créer une carte verte');
+  await expect(page.getByText('Pistes locales prêtes')).toBeVisible({ timeout: 10000 });
+  await input.fill('Créer une carte verte\n/validate');
+  await input.press('Enter');
+  await expect(report.getByText('Créer une carte verte', { exact: true })).toBeVisible();
+  await page.evaluate(() => (window as LaunchTestWindow).__manifestLaunchTest.resumeReports());
+  await expect(report.getByRole('button', { name: 'Transmettre au chat' })).toBeEnabled();
+  await expect(report.getByRole('status')).not.toContainText('Rapport transmis');
+});
+
+test('le hash envoyé identifie le brouillon confirmé et non le candidat visible', async ({ page }) => {
+  await installLaunchTransport(page, blackLaunch);
+  await expect(page.getByRole('button', { name: 'Conserver le fond', exact: true })).toBeVisible();
+  const before = await state(page);
+  await expect(page.locator('.canvas-frame')).toHaveCSS('background-color', 'rgb(0, 0, 0)');
+  await page.getByRole('button', { name: 'Préparer le rapport' }).click();
+  const report = page.getByRole('dialog', { name: 'Rapport & version' });
+  await report.getByRole('button', { name: 'Transmettre au chat' }).click();
+  const sent = await state(page);
+  const message = JSON.parse(sent.reports[0]!);
+  expect(message.report.project.confirmedDraftHash).toBe(before.project.contentHash);
+  expect(message.report.project.confirmedDraftVersion).toBe(before.project.draftVersion);
+  expect(message.report.project.contentHash).toBeUndefined();
+  expect(message.report.visibleSnapshot.theme.tokens['color.background'].value.toLowerCase()).toBe('#000000');
+  expect(before.project.snapshot.theme.tokens['color.background'].value.toLowerCase()).toBe('#ffffff');
+});
 
 test('le chat préremplit la demande et affiche un fond noir annulable sans modifier la base', async ({ page }) => {
   await page.clock.install({ time: new Date('2026-11-04T12:00:00.000Z') });
@@ -136,7 +210,7 @@ test('une proposition déjà formulée sert de repli si le chat ne transmet pas 
 });
 
 test('le format intégré tient dans un viewport ChatGPT étroit sans page longue', async ({ page }) => {
-  await installLaunchTransport(page, { id: 'launch-empty', projectId: 'project-m0', baseDraftVersion: 0 });
+  await installLaunchTransport(page, { id: 'launch-empty', projectId: 'project-m0', baseDraftVersion: 0 }, { embeddedLayout: true });
   await page.setViewportSize({ width: 736, height: 704 });
   for (const selector of ['.description-panel', '.canvas-region', '.inspector']) await expect(page.locator(selector)).toBeVisible();
   await expect(page.getByRole('region', { name: 'Canevas vide', exact: true })).toBeVisible();
@@ -231,6 +305,27 @@ test('le format intégré tient dans un viewport ChatGPT étroit sans page longu
   await page.mouse.move(8, 8);
   await page.mouse.wheel(0, 1000);
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+});
+
+test('la surface intégrée reste bornée quand le document hôte est très haut', async ({ page }) => {
+  await installLaunchTransport(page, { id: 'launch-tall-host', projectId: 'project-m0', baseDraftVersion: 0 }, { embeddedLayout: true });
+  await page.setViewportSize({ width: 736, height: 1200 });
+  const metrics = await page.locator('.app-shell').evaluate((element: HTMLElement) => ({
+    height: element.getBoundingClientRect().height,
+    bodyHeight: document.body.scrollHeight,
+    viewportHeight: innerHeight,
+  }));
+  expect(metrics.height).toBeLessThanOrEqual(761);
+  expect(metrics.bodyHeight).toBeLessThanOrEqual(metrics.viewportHeight + 1);
+  for (const selector of ['.description-panel', '.canvas-region', '.inspector']) await expect(page.locator(selector)).toBeVisible();
+});
+
+test('la surface mobile intégrée reste bornée dans un hôte très haut', async ({ page }) => {
+  await installLaunchTransport(page, { id: 'launch-tall-mobile', projectId: 'project-m0', baseDraftVersion: 0 }, { embeddedLayout: true });
+  await page.setViewportSize({ width: 375, height: 1200 });
+  await expect.poll(() => page.locator('.app-shell').evaluate((element) => element.getBoundingClientRect().height)).toBeLessThanOrEqual(761);
+  await expect(page.getByRole('textbox', { name: 'Description de la page', exact: true })).toBeVisible();
+  await expect(page.locator('.workspace-mobile-nav')).toBeVisible();
 });
 
 test('conserver le fond sauvegarde le choix et préserve le contenu de la page existante', async ({ page }) => {

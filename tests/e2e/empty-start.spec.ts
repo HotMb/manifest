@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const STORAGE_KEY = 'design-workbench:m0:project-m0:v1';
@@ -26,6 +26,45 @@ async function openEmpty(page: Page) {
   await expect(page.getByRole('region', { name: 'Canevas vide', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Ajouter une section d’accueil', exact: true })).toBeVisible();
 }
+
+test('/validate prépare le rapport du candidat visible sans envoyer la commande au modèle', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await openEmpty(page);
+  const input = page.getByRole('textbox', { name: 'Description de la page', exact: true });
+  await input.fill('Un tableau de bord de ventes avec des nuages animés');
+  await expect(page.getByRole('main', { name: 'Aperçu du candidat local', exact: true })).toBeVisible({ timeout: 10000 });
+  await input.press('End');
+  await input.press('Shift+Enter');
+  await input.pressSequentially('/validate');
+  await input.press('Enter');
+  const report = page.getByRole('dialog', { name: 'Rapport & version' });
+  await expect(report).toBeVisible();
+  await expect(input).toHaveValue('Un tableau de bord de ventes avec des nuages animés');
+  await report.getByRole('button', { name: 'Transmettre au chat' }).click();
+  await expect(report.getByRole('status')).toContainText('indisponible');
+  await expect(report.getByRole('button', { name: 'Copier le rapport' })).toBeVisible();
+  await expect(report.getByRole('button', { name: 'Télécharger le rapport JSON' })).toBeVisible();
+  const downloadPromise = page.waitForEvent('download');
+  await report.getByRole('button', { name: 'Télécharger le rapport JSON' }).click();
+  const download = await downloadPromise;
+  const saved = JSON.parse(readFileSync((await download.path())!, 'utf8'));
+  expect(saved.brief.description).toBe('Un tableau de bord de ventes avec des nuages animés');
+  expect(saved.visibleSnapshot.pages[0].catalogPage).toBeTruthy();
+  expect(saved.capabilities.approvedRevision).toBe(false);
+});
+
+test('/validate bloque la transmission si un secret reconnaissable figure dans le brief', async ({ page }) => {
+  await openEmpty(page);
+  const input = page.getByRole('textbox', { name: 'Description de la page', exact: true });
+  await input.fill('Créer une carte. sk-test0123456789abcdef012345');
+  await expect(page.getByText('Pistes locales prêtes')).toBeVisible({ timeout: 10000 });
+  await input.fill('Créer une carte. sk-test0123456789abcdef012345\n/validate');
+  await input.press('Enter');
+  const report = page.getByRole('dialog', { name: 'Rapport & version' });
+  await expect(report).toBeVisible();
+  await report.getByRole('button', { name: 'Transmettre au chat' }).click();
+  await expect(report.getByRole('status')).toContainText('secret possible');
+});
 
 test('un nouveau projet affiche un canevas blanc réellement vide, sans Hero ni champs de bloc', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -349,6 +388,7 @@ test('une proposition modèle simulée prévisualise puis conserve une insertion
     export function createBrowserTransport() { return {
       kind: 'mcp', read: async () => structuredClone(project), close: async () => {},
       readProviderRegistry: async () => ({ schemaVersion: 1, providers: [{ id:'openai', label:'Fournisseur simulé de test', protocol:'openai-responses', status:'configured', supportsBYOK:false, secretConfigured:true, models:[{id:'test-hero',label:'Modèle simulé de test',providerId:'openai',capabilities:['structured-output']}]}] }),
+      getChatGPTAuthStatus: async () => ({ status:'connected', usageMode:'chatgpt-plan' }),
       startSuggestion: async (request) => {
         const block = createHeroBlock(); block.props.title = 'Une insertion du simulateur';
         proposal = { id:'proposal-test',jobId:'job-test',generationId:'generation-test',status:'ready',editorSessionId:request.editorSessionId,intentEpoch:request.intentEpoch,baseDraftVersion:project.draftVersion,explanation:'Insertion déterministe du transport de test, sans appel de modèle.',operations:[{op:'insert_block',pageId:project.snapshot.pages[0].id,parentBlockId:null,slot:'content',beforeBlockId:null,block}] };
@@ -401,6 +441,7 @@ test('le modèle attend exactement 1 500 ms et un résultat ancien ne remplace p
     export function createBrowserTransport() { return {
       kind:'mcp', read:async()=>structuredClone(project), close:async()=>{},
       readProviderRegistry:async()=>({schemaVersion:1,providers:[{id:'openai',label:'Fournisseur simulé',protocol:'openai-responses',status:'configured',supportsBYOK:false,secretConfigured:true,models:[{id:'test-model',label:'Modèle simulé',providerId:'openai',capabilities:['structured-output']}]}]}),
+      getChatGPTAuthStatus:async()=>({status:'connected',usageMode:'chatgpt-plan'}),
       startSuggestion:async(request)=>{
         const sequence = ++starts, jobId = 'job-' + sequence, proposalId = 'proposal-' + sequence;
         const block = createHeroBlock(); block.props.title = sequence === 1 ? 'Résultat périmé' : 'Résultat actuel';
@@ -469,7 +510,7 @@ test('plusieurs modèles exigent un choix avant le debounce et le select reste u
   await page.clock.runFor(1500);
   expect(await page.evaluate(() => (window as unknown as { __manifestMultipleModelProbe: { starts: () => number } }).__manifestMultipleModelProbe.starts())).toBe(0);
   await model.selectOption('deepseek-reasoner');
-  await expect(page.locator('.intent-status')).toContainText('API DeepSeek (DeepSeek Reasoner)');
+  await expect(page.locator('.intent-status')).toContainText('envoi au modèle DeepSeek (DeepSeek Reasoner)');
   await page.clock.runFor(1499);
   expect(await page.evaluate(() => (window as unknown as { __manifestMultipleModelProbe: { starts: () => number } }).__manifestMultipleModelProbe.starts())).toBe(0);
   await page.clock.runFor(1);
@@ -483,6 +524,7 @@ test('le passage local→modèle puis modèle→local remplace chaque ancien ape
     export function createBrowserTransport() { return {
       kind:'mcp', read:async()=>structuredClone(project), close:async()=>{},
       readProviderRegistry:async()=>({schemaVersion:1,providers:[{id:'openai',label:'Fournisseur simulé',protocol:'openai-responses',status:'configured',supportsBYOK:false,secretConfigured:true,models:[{id:'test-model',label:'Modèle simulé',providerId:'openai',capabilities:['structured-output']}]}]}),
+      getChatGPTAuthStatus:async()=>({status:'connected',usageMode:'chatgpt-plan'}),
       startSuggestion:async(request)=>{
         proposal={id:'source-switch-proposal',jobId:'source-switch-job',generationId:'source-switch-generation',status:'ready',editorSessionId:request.editorSessionId,intentEpoch:request.intentEpoch,baseDraftVersion:project.draftVersion,explanation:'Candidat simulé du fournisseur.',operations:[{op:'update_theme',tokens:{'color.background':{kind:'color',value:'#f2f2e0'}}}]};
         return {jobId:proposal.jobId,state:'succeeded',proposalIds:[proposal.id]};

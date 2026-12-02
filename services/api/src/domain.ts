@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import schema from '../../../docs/spec/contracts/domain.schema.json' with { type: 'json' };
@@ -23,8 +25,8 @@ const sha256 = (value: unknown) => createHash('sha256').update(stableStringify(v
 
 /** Single local principal / in-memory prototype. Not durable storage or production identity. */
 export class MemoryProjectStore {
-  private project: M0Project;
-  private receipts = new Map<string, { requestHash: string; result: M0CommandResult }>();
+  protected project: M0Project;
+  protected receipts = new Map<string, { requestHash: string; result: M0CommandResult }>();
 
   constructor(seed: M0Project = initialProject()) {
     validateSnapshot(seed.snapshot);
@@ -66,6 +68,90 @@ export class MemoryProjectStore {
     this.project = structuredClone(next);
     this.receipts.set(command.idempotencyKey, { requestHash, result: structuredClone(result) });
     return structuredClone(result);
+  }
+}
+
+/** Local single-project store. A lock serializes separate MCP processes; a
+ * leftover lock after a crash requires explicit recovery, never silent deletion. */
+export class LocalProjectStore extends MemoryProjectStore {
+  private static readonly maxBytes = 8 * 1024 * 1024;
+  private readonly file: string;
+  private readonly lock: string;
+  private readonly initialized: string;
+  private observedFile = false;
+  private ownsLock = false;
+  constructor(directory: string, private readonly renameFile: typeof renameSync = renameSync) {
+    super();
+    if (!directory) throw new Error('Répertoire de stockage Manifest absent.');
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    this.file = join(directory, 'project-m0.json');
+    this.lock = join(directory, 'project-m0.lock');
+    this.initialized = join(directory, 'project-m0.initialized');
+    this.load();
+  }
+
+  private load(): void {
+    if (!existsSync(this.file)) {
+      if (!this.ownsLock && existsSync(this.lock) && existsSync(this.initialized)) throw new Error('Stockage Manifest occupé ou verrouillé : réessayer après vérification.');
+      if (this.observedFile || existsSync(this.initialized)) throw new Error('Brouillon local disparu : aucune réinitialisation automatique.');
+      this.project = initialProject(); this.receipts.clear(); return;
+    }
+    this.observedFile = true;
+    const stat = lstatSync(this.file);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > LocalProjectStore.maxBytes) throw new Error('Brouillon local invalide ou trop volumineux : fichier conservé.');
+    let data: unknown;
+    try { data = JSON.parse(readFileSync(this.file, 'utf8')); } catch { throw new Error('Brouillon local illisible : fichier conservé, restauration manuelle requise.'); }
+    if (!data || typeof data !== 'object') throw new Error('Brouillon local invalide : fichier conservé.');
+    const stored = data as { schemaVersion?: unknown; project?: M0Project; receipts?: unknown };
+    if (stored.schemaVersion !== 1 || !stored.project || stored.project.projectId !== 'project-m0' || !Number.isSafeInteger(stored.project.draftVersion) || stored.project.draftVersion < 0 || !Array.isArray(stored.receipts) || stored.receipts.length > 1000) throw new Error('Brouillon local invalide : fichier conservé.');
+    try { validateSnapshot(stored.project.snapshot); } catch { throw new Error('Brouillon local invalide : fichier conservé.'); }
+    if (!snapshotSchema(stored.project.snapshot) || stored.project.contentHash !== sha256(stored.project.snapshot)) throw new Error('Empreinte du brouillon local invalide : fichier conservé.');
+    const receipts = new Map<string, { requestHash: string; result: M0CommandResult }>();
+    for (const entry of stored.receipts) {
+      if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string' || receipts.has(entry[0]) || !entry[1] || typeof entry[1] !== 'object') throw new Error('Reçus locaux invalides : fichier conservé.');
+      const { requestHash, result } = entry[1];
+      if (typeof requestHash !== 'string' || !/^[a-f0-9]{64}$/.test(requestHash) || !result || result.projectId !== stored.project.projectId || !Number.isSafeInteger(result.draftVersion) || result.draftVersion > stored.project.draftVersion || result.contentHash !== sha256(result.snapshot) || !snapshotSchema(result.snapshot) || typeof result.receiptId !== 'string') throw new Error('Reçu local invalide : fichier conservé.');
+      receipts.set(entry[0], { requestHash, result });
+    }
+    this.project = structuredClone(stored.project);
+    this.receipts = receipts;
+  }
+
+  override read(projectId: string): M0Project { this.load(); return super.read(projectId); }
+
+  override commit(command: unknown): M0CommandResult {
+    let lockFd: number;
+    try { lockFd = openSync(this.lock, 'wx', 0o600); }
+    catch { throw new Error('Stockage Manifest occupé ou verrouillé : réessayer après vérification.'); }
+    this.ownsLock = true;
+    let tmp: string | undefined;
+    let markerCreated = false;
+    let published = false;
+    try {
+      this.load();
+      // Avoid virtual read reloading the state during the parent transaction.
+      const result = super.commit(command);
+      const content = JSON.stringify({ schemaVersion: 1, project: this.project, receipts: [...this.receipts] });
+      if (Buffer.byteLength(content, 'utf8') > LocalProjectStore.maxBytes) throw new M0Error('RATE_LIMITED', 'Stockage local plein : aucune modification enregistrée.');
+      // The durable marker precedes the first data write. If interrupted before
+      // rename, fail closed on restart rather than fabricate an empty project.
+      if (!existsSync(this.initialized)) {
+        const marker = openSync(this.initialized, 'wx', 0o600);
+        markerCreated = true;
+        try { writeFileSync(marker, 'manifest-local-store-v1\n'); fsyncSync(marker); } finally { closeSync(marker); }
+      }
+      tmp = join(dirname(this.file), `project-m0-${randomUUID()}.tmp`);
+      const fd = openSync(tmp, 'wx', 0o600);
+      try { writeFileSync(fd, content, 'utf8'); fsyncSync(fd); } finally { closeSync(fd); }
+      this.renameFile(tmp, this.file); published = true; tmp = undefined; this.observedFile = true;
+      return result;
+    } finally {
+      if (tmp && existsSync(tmp)) unlinkSync(tmp);
+      // On an observed first-write failure, remove only our own marker while
+      // still holding the lock. A process crash keeps it and fails closed.
+      if (markerCreated && !published && !existsSync(this.file) && existsSync(this.initialized)) unlinkSync(this.initialized);
+      closeSync(lockFd); unlinkSync(this.lock); this.ownsLock = false;
+    }
   }
 }
 

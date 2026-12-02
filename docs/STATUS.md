@@ -1,5 +1,45 @@
 # Manifest — suivi du projet
 
+## Reprise — accès Chrome, rapport et stockage
+
+- Le plugin privé 0.2.2 lance un serveur stdio local ; sa publication sur le compte ne rend pas ce processus disponible dans ChatGPT sur Chrome. Le transport HTTP actuel est limité au loopback et n'est pas un serveur distant authentifié. La voie Web demande un hébergement HTTPS, une authentification adaptée et une isolation des utilisateurs et projets ; aucune exposition publique n'a été effectuée.
+- Le message de transmission comprend une instruction de génération explicite et un rapport réduit relisible ; le hash est nommé `confirmedDraftHash` pour le distinguer d'un candidat visible. Les tests navigateur sont simulés ; aucune transmission réelle n'est attestée. Le filtre de secrets et le verrou anti-doublon restent limités.
+- Le store expérimental inactif détecte une disparition après redémarrage, limite son fichier à 8 Mio, refuse les liens et passe les tests de concurrence multiprocessus et d'échec de première écriture. Les permissions Windows, la reprise après crash et la durabilité après coupure restent non qualifiées. Aucune sauvegarde durable n'est annoncée.
+
+## Reprise — fiabilité du rapport et stockage expérimental
+
+- Une réponse tardive de transmission est maintenant associée au rapport envoyé, sans verrouiller un autre rapport ouvert entre-temps. Le test navigateur à réponse différée passe. L'interface précise que le brouillon MCP reste temporaire et que le filtre de secrets n'est pas exhaustif.
+- Un `LocalProjectStore` expérimental, non branché au serveur, conserve le projet et les reçus sur disque. Cinq tests couvrent nouvelle instance, conflits de versions, corruption, verrou existant et disparition pendant une session. Il ne prouve ni isolation Windows, ni verrouillage multiprocessus réel, ni reprise après crash ; les données sont en clair et la croissance des reçus reste à maîtriser. Le prototype ne doit pas être activé avant résolution de ces points et adaptation du contrat MCP.
+- Dans un nouveau chat Chrome, la recherche de plugins n'a pas proposé Manifest. Le chargement de la release privée dans cet hôte reste non démontré. La release publiée 0.2.2 ne contient pas les correctifs de cette reprise. ARC-01 reste bloqué ; aucune version complète ou durable n'est revendiquée.
+
+## Rapport /validate — essai 0.2.2
+
+- `/validate` sur une ligne séparée puis Entrée prépare un rapport figé du contenu visible. La copie, le téléchargement et la demande explicite de transmission à l'hôte sont disponibles ; les résultats refusé, indisponible et incertain restent visibles. Aucun renvoi automatique après résultat incertain.
+- Tests : 82 intégration M0, 4 parcours navigateur ciblés et typecheck réussis. L'hôte de transmission est simulé ; aucun envoi réel dans ChatGPT n'est démontré. La détection des secrets est limitée aux motifs connus.
+- Le plugin privé 0.2.2 est mis à jour. Le rapport décrit un brouillon ou candidat, sans révision durable ni export applicatif. ARC-01 et REV-01 ne sont pas clos.
+
+## Correctifs de reprise — 2 décembre 2026
+
+- La release privée 0.2.1 a été publiée avec le plafond de hauteur embarquée et le contrôle d'intégrité du paquet. Son chargement réel dans un nouveau chat et OAuth restent à vérifier.
+- Depuis cette publication, le code local traite aussi les adresses API invalides sans empêcher le démarrage. Ce dernier correctif n'est pas encore dans la release privée 0.2.1.
+- Tests fournisseur ciblés : 11/11 ; typecheck réussi. La revue indépendante a identifié l'adresse invalide, corrigée et testée. Loop-verify n'a rendu aucun verdict exploitable sur cette passe.
+- ARC-01 reste bloqué : génération réelle, connexion utilisateur et transmission du rapport ne sont pas prouvées. Le stockage M0 reste éphémère.
+
+## Observation réelle ARC-01 — 17 novembre 2026
+
+- **ChatGPT Desktop partiellement qualifié :** Manifest s'ouvre réellement dans la conversation, reçoit la demande, réagit après 1,5 s, modifie l'aperçu et confirme l'écriture en `Brouillon v1`. Le pied de page indique `Connecté à l'hôte` et `Enregistrement confirmé par le serveur`.
+- **Limite bloquante :** la source chargée est `manifest-m0`. La proposition provient explicitement des règles locales, produit un Hero générique et n'appelle ni l'API configurée ni OAuth/Responses. `/validate` et la matrice complète des capacités restent non exécutés.
+- **Décision :** ARC-01 reste `blocked`; la PR ne doit pas être fusionnée sur cette preuve partielle. Voir la [preuve hôte](evidence/ARC-01/chatgpt-desktop-host-2026-11-17.md) et la [revue](meetings/2026-11-17-ARC-01-chatgpt-desktop-review.md).
+
+## Reprise AUTH-01 — 6 novembre 2026
+
+- **AUTH-01 — terminé localement, révision 65** sur `work/auth-01`. L’implémentation ajoute la connexion OAuth ChatGPT à la demande, le stockage DPAPI Windows, les contrôles de scopes et les propositions Responses validées par M0. La sélection reste vide tant que plusieurs modèles/fournisseurs existent.
+- **Contrôles après correctifs :** `npm test` 63/63, `npm run test:providers` 32/32, E2E 46/46, E2E OAuth 3/3, typecheck, build Desktop et smoke MCP (16 outils) réussis. Python contracts/unit tests ont réussi dans cette même tranche. Les tests loopback utilisent des identifiants factices ; aucune API fournisseur n’a été appelée.
+- **Revue indépendante :** le code reviewer a confirmé GO après les correctifs OIDC (`azp`, `nbf`, `iat`) et de sélection, sans P0–P2. `loop-verify` a rendu FAIL à sa seconde tentative avant les correctifs ; ses deux tentatives sont consommées, donc aucun PASS de ce service n’est revendiqué. Les changements détectés ont été corrigés, couverts par les tests et relus par un reviewer distinct.
+- **Package local :** `integrations/chatgpt-desktop/dist/manifest-desktop.zip`, 1 178 440 octets, SHA-256 `0DD0198973D71A9BA1E35E73C45B43B7B93B86A25E88CA942B14B6376C362E1D`. Cet artefact est local et ignoré par Git ; le build/smoke ne prouvent pas l’installation ni le fonctionnement dans ChatGPT Desktop.
+- **Suite du suivi :** ARC-01 reste bloqué jusqu’à une preuve dans l’hôte ChatGPT Desktop avec identité et modification réelles. `team:next` n’indique aucun nouveau ticket éligible ; GEN-03/04 restent dépendants de GEN-02.
+- **GitHub :** commit applicatif `0b702a4` poussé sur `work/auth-01`. PR [#28](https://github.com/HotMb/manifest/pull/28) ouverte en empilement sur la PR #27 (`work/arc-01-qualification`) pour éviter de répéter ses 229 fichiers. Quality #106 a réussi sur `33270bf`; la PR parente #27 reste en brouillon et Quality #98 a réussi sur son HEAD `63a63ac`. Après intégration de #27, retargeter #28 vers `main`. Aucune fusion n’a été faite.
+
 Mise à jour : **4 novembre 2026**. Référence GitHub : [HotMb/manifest](https://github.com/HotMb/manifest). Le code applicatif vérifié est `f354c2c` ; le checkpoint GEN-03/04 a été poussé dans `b76f025` sur la branche de la PR #27. La PR reste ouverte en brouillon, non fusionnée. GitHub Actions **Quality #94 réussit sur `f354c2c` et Quality #96 sur `b76f025`**. Le registre `docs/delivery/tickets.json` reste à la **révision 55** ; `BOARD.md` en est la vue générée. Les anciens comptes rendus ci-dessous reflètent leur date/révision d’origine.
 
 ## État courant — HOTFIX-01 — 4 novembre

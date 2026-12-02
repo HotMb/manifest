@@ -1,15 +1,15 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "manifest-desktop",
-  "version": "0.1.3",
-  "description": "Prototype local Manifest pour qualifier l'éditeur MCP Apps dans ChatGPT Desktop.",
+  "version": "0.2.2",
+  "description": "Manifest pour concevoir et prévisualiser une interface web dans ChatGPT Desktop.",
   "author": { "name": "Manifest" },
   "extensions": {
     "com.openai": {
       "interface": {
         "displayName": "Manifest",
         "shortDescription": "Atelier de design web",
-        "longDescription": "Ouvre l’éditeur Manifest en vue interactive pour concevoir une page web. Prototype M0 à état éphémère, sans export final.",
+        "longDescription": "Ouvre l’atelier Manifest dans ChatGPT pour décrire une page, prévisualiser ses composants et animations, puis conserver un brouillon vérifiable.",
         "developerName": "Manifest",
         "category": "Productivity",
         "capabilities": ["Interactive"],
