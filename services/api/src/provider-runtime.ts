@@ -26,17 +26,19 @@ export class ProviderRuntimeConfigError extends Error {
 type ApiKeyProviderConfig = { providerId: 'openai' | 'deepseek' | 'custom'; modelId: string; baseUrl: string; apiKey: string };
 
 function readApiKeyConfig(environment: ProviderRuntimeEnvironment): ApiKeyProviderConfig | undefined {
-  const configured = [environment.MANIFEST_PROVIDER, environment.MANIFEST_MODEL, environment.MANIFEST_API_BASE_URL, environment.MANIFEST_API_KEY]
-    .map((value) => Boolean(value?.trim()));
-  if (configured.every((value) => !value)) return undefined;
-  if (configured.some((value) => !value)) throw new ProviderRuntimeConfigError('Configurer MANIFEST_PROVIDER, MANIFEST_MODEL, MANIFEST_API_BASE_URL et MANIFEST_API_KEY ensemble.');
-
-  const providerId = environment.MANIFEST_PROVIDER!.trim();
+  const providerId = environment.MANIFEST_PROVIDER?.trim() ?? '';
+  const modelId = environment.MANIFEST_MODEL?.trim() ?? '';
+  const configuredBaseUrl = environment.MANIFEST_API_BASE_URL?.trim() ?? '';
+  const apiKey = environment.MANIFEST_API_KEY?.trim() ?? '';
+  if (![providerId, modelId, configuredBaseUrl, apiKey].some(Boolean)) return undefined;
+  if (!providerId || !modelId || !apiKey) throw new ProviderRuntimeConfigError('Configurer MANIFEST_PROVIDER, MANIFEST_MODEL et MANIFEST_API_KEY ensemble. MANIFEST_API_BASE_URL est facultative uniquement pour OpenAI.');
   if (!['openai', 'deepseek', 'custom'].includes(providerId)) throw new ProviderRuntimeConfigError('MANIFEST_PROVIDER doit être openai, deepseek ou custom pour le protocole compatible actuellement disponible.');
-  const modelId = environment.MANIFEST_MODEL!.trim();
   if (modelId.length > 160) throw new ProviderRuntimeConfigError('MANIFEST_MODEL dépasse 160 caractères.');
-  const baseUrl = environment.MANIFEST_API_BASE_URL!.trim();
-  const apiKey = environment.MANIFEST_API_KEY!.trim();
+  const baseUrl = configuredBaseUrl || (providerId === 'openai' ? 'https://api.openai.com/v1' : '');
+  if (!baseUrl) throw new ProviderRuntimeConfigError('MANIFEST_API_BASE_URL est requise pour DeepSeek et les fournisseurs compatibles.');
+  let url: URL;
+  try { url = new URL(baseUrl); } catch { throw new ProviderRuntimeConfigError('Adresse API invalide.'); }
+  if (url.username || url.password || url.search || url.hash || (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))) throw new ProviderRuntimeConfigError('Adresse API non autorisée.');
   if (!apiKey || /\s/.test(apiKey)) throw new ProviderRuntimeConfigError('MANIFEST_API_KEY est vide ou contient des espaces.');
   return { providerId: providerId as ApiKeyProviderConfig['providerId'], modelId, baseUrl, apiKey };
 }
@@ -92,10 +94,17 @@ export function createSuggestionRuntime(
 ): RuntimeSuggestionJobs | undefined {
   const authStatus = chatgptAuth?.getStatus();
   const oauthSelected = authStatus?.usageMode === 'chatgpt-plan';
+  // Never hide a broken API configuration behind the presence of the OAuth
+  // manager. A silent fallback to local rules makes the user believe the
+  // selected model is active while no provider request can ever start.
   let apiKeyConfig: ApiKeyProviderConfig | undefined;
+  let configurationInvalid = false;
   try { apiKeyConfig = readApiKeyConfig(environment); }
-  catch (error) { if (!chatgptAuth) throw error; }
-  if (!chatgptAuth && !apiKeyConfig) return undefined;
+  catch (error) {
+    if (!(error instanceof ProviderRuntimeConfigError)) throw error;
+    configurationInvalid = true;
+  }
+  if (!chatgptAuth && !apiKeyConfig && !configurationInvalid) return undefined;
 
   const activeOpenAI = chatgptAuth
     ? disconnectedChatGPTDescriptor()
@@ -117,9 +126,14 @@ export function createSuggestionRuntime(
   const otherApiKeyProvider = apiKeyConfig && apiKeyConfig.providerId !== 'openai'
     ? apiKeyDescriptor(apiKeyConfig)
     : undefined;
+  // A bad environment must not prevent the editor from opening or expose its
+  // values. Keep the failed API choice distinct from an independent OAuth login.
+  const invalidApiProvider: ModelProviderDescriptor | undefined = configurationInvalid
+    ? { id: 'custom', label: 'Configuration API incomplète', protocol: 'openai-compatible', status: 'error', models: [], supportsBYOK: false, secretConfigured: false, errorCode: 'MISSING_CREDENTIAL' }
+    : undefined;
   const registry: ModelProviderRegistry = {
     schemaVersion: 1,
-    providers: [activeOpenAI, ...(explicitOpenAIAlternative ? [explicitOpenAIAlternative] : []), ...(otherApiKeyProvider && otherApiKeyProvider.id !== activeOpenAI.id ? [otherApiKeyProvider] : [])],
+    providers: [activeOpenAI, ...(explicitOpenAIAlternative ? [explicitOpenAIAlternative] : []), ...(otherApiKeyProvider && otherApiKeyProvider.id !== activeOpenAI.id ? [otherApiKeyProvider] : []), ...(invalidApiProvider ? [invalidApiProvider] : [])],
   };
 
   const adapters: ModelProviderAdapter[] = [];

@@ -23,6 +23,12 @@ import '@fontsource/instrument-sans/600.css';
 import '@fontsource/ibm-plex-mono/400.css';
 
 const usePuck = createUsePuck();
+const hostQuery = new URLSearchParams(window.location.search);
+const isMcpHost = window.parent !== window || hostQuery.get('host') === 'mcp';
+// The host may allocate a document viewport much taller than the visible chat
+// card. Keep a separate layout signal so the UI can be qualified without
+// pretending that a browser diagnostic is connected to MCP.
+const usesHostedLayout = isMcpHost || hostQuery.get('embedded') === '1';
 const labels: Record<ColorTokenName, string> = { 'color.background': 'Fond de la page', 'color.text': 'Texte', 'color.accent': 'Accent' };
 const dictionary = {
   'header-publish': 'Enregistrer', 'header-preview': 'Aperçu', 'header-edit': 'Modifier',
@@ -187,10 +193,9 @@ function Editor() {
     setProviderRegistry(disconnectedProviderRegistry()); setProviderRegistryLoading(true); setProviderRegistryUnavailable(false); setModelSelection(EMPTY_MODEL_SELECTION);
     setChatGPTAuthStatus(INITIAL_CHATGPT_AUTH); setChatGPTAuthLoading(true); setChatGPTAuthBusy(false);
     setChatGPTAuthorizationUrl(undefined); setChatGPTAuthorizationExpiresAt(undefined); setChatGPTAuthNotice(''); setChatGPTAuthError('');
-    const isEmbedded = window.parent !== window || new URLSearchParams(location.search).get('host') === 'mcp';
     (async () => {
       try {
-        current = isEmbedded ? await createMcpTransport() : createBrowserTransport();
+        current = isMcpHost ? await createMcpTransport() : createBrowserTransport();
         if (disposed) { await current.close(); return; }
         setTransport(current);
         const project = await current.read();
@@ -822,7 +827,7 @@ function Editor() {
   if (!working || !confirmed || !config || !transport) return <main className="startup"><h1>{recoveryCode === 'LOCAL_RECOVERY_EXPIRED' ? 'Brouillon local à reprendre' : 'L’atelier n’a pas pu s’ouvrir'}</h1><p role="alert">{error}</p>{recoveryCode === 'LOCAL_RECOVERY_EXPIRED' && transport?.recoverExpired ? <button className="button button--primary" disabled={saving} aria-busy={saving} onClick={() => void recoverExpired()}>Reprendre le brouillon expiré</button> : <button className="button button--primary" onClick={() => setConnectingEpoch((value) => value + 1)}>Réessayer la connexion</button>}</main>;
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-hosted-layout={usesHostedLayout ? 'true' : 'false'}>
       <header className="topbar">
         <a className="skip-link" href="#page-preview" onClick={(event) => {
           if (window.matchMedia('(max-width: 559px)').matches) {

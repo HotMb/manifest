@@ -1,5 +1,12 @@
 # Manifest — suivi du projet
 
+## Correctifs de reprise — 2 décembre 2026
+
+- La release privée 0.2.1 a été publiée avec le plafond de hauteur embarquée et le contrôle d'intégrité du paquet. Son chargement réel dans un nouveau chat et OAuth restent à vérifier.
+- Depuis cette publication, le code local traite aussi les adresses API invalides sans empêcher le démarrage. Ce dernier correctif n'est pas encore dans la release privée 0.2.1.
+- Tests fournisseur ciblés : 11/11 ; typecheck réussi. La revue indépendante a identifié l'adresse invalide, corrigée et testée. Loop-verify n'a rendu aucun verdict exploitable sur cette passe.
+- ARC-01 reste bloqué : génération réelle, connexion utilisateur et transmission du rapport ne sont pas prouvées. Le stockage M0 reste éphémère.
+
 ## Observation réelle ARC-01 — 17 novembre 2026
 
 - **ChatGPT Desktop partiellement qualifié :** Manifest s'ouvre réellement dans la conversation, reçoit la demande, réagit après 1,5 s, modifie l'aperçu et confirme l'écriture en `Brouillon v1`. Le pied de page indique `Connecté à l'hôte` et `Enregistrement confirmé par le serveur`.

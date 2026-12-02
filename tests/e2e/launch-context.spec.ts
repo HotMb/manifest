@@ -11,7 +11,7 @@ const blackLaunch: EditorLaunchContext = {
   userRequest: 'Ouvre l’éditeur Manifest et affiche un fond noir.', backgroundColor: '#000000',
 };
 
-async function installLaunchTransport(page: Page, launch: EditorLaunchContext, options: { existingHero?: boolean; draftVersion?: number; configuredModel?: boolean; autoModel?: boolean; holdCommits?: boolean; lockedTheme?: boolean } = {}) {
+async function installLaunchTransport(page: Page, launch: EditorLaunchContext, options: { existingHero?: boolean; draftVersion?: number; configuredModel?: boolean; autoModel?: boolean; holdCommits?: boolean; lockedTheme?: boolean; embeddedLayout?: boolean } = {}) {
   // Simulate only the host boundary. The real Editor and shared document operations execute.
   // No provider API or native conversation is consulted by this fixture.
   await page.route('**/packages/host-adapters/src/index.ts*', (route) => route.fulfill({ contentType: 'text/javascript', body: `
@@ -70,7 +70,7 @@ async function installLaunchTransport(page: Page, launch: EditorLaunchContext, o
     sessionStorage.setItem(marker, 'done');
   }, resetMarker);
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await page.goto('/');
+  await page.goto(options.embeddedLayout ? '/?embedded=1' : '/');
   await expect(page.getByRole('textbox', { name: 'Description de la page', exact: true })).toBeVisible();
 }
 
@@ -137,7 +137,7 @@ test('une proposition déjà formulée sert de repli si le chat ne transmet pas 
 });
 
 test('le format intégré tient dans un viewport ChatGPT étroit sans page longue', async ({ page }) => {
-  await installLaunchTransport(page, { id: 'launch-empty', projectId: 'project-m0', baseDraftVersion: 0 });
+  await installLaunchTransport(page, { id: 'launch-empty', projectId: 'project-m0', baseDraftVersion: 0 }, { embeddedLayout: true });
   await page.setViewportSize({ width: 736, height: 704 });
   for (const selector of ['.description-panel', '.canvas-region', '.inspector']) await expect(page.locator(selector)).toBeVisible();
   await expect(page.getByRole('region', { name: 'Canevas vide', exact: true })).toBeVisible();
@@ -232,6 +232,27 @@ test('le format intégré tient dans un viewport ChatGPT étroit sans page longu
   await page.mouse.move(8, 8);
   await page.mouse.wheel(0, 1000);
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+});
+
+test('la surface intégrée reste bornée quand le document hôte est très haut', async ({ page }) => {
+  await installLaunchTransport(page, { id: 'launch-tall-host', projectId: 'project-m0', baseDraftVersion: 0 }, { embeddedLayout: true });
+  await page.setViewportSize({ width: 736, height: 1200 });
+  const metrics = await page.locator('.app-shell').evaluate((element: HTMLElement) => ({
+    height: element.getBoundingClientRect().height,
+    bodyHeight: document.body.scrollHeight,
+    viewportHeight: innerHeight,
+  }));
+  expect(metrics.height).toBeLessThanOrEqual(761);
+  expect(metrics.bodyHeight).toBeLessThanOrEqual(metrics.viewportHeight + 1);
+  for (const selector of ['.description-panel', '.canvas-region', '.inspector']) await expect(page.locator(selector)).toBeVisible();
+});
+
+test('la surface mobile intégrée reste bornée dans un hôte très haut', async ({ page }) => {
+  await installLaunchTransport(page, { id: 'launch-tall-mobile', projectId: 'project-m0', baseDraftVersion: 0 }, { embeddedLayout: true });
+  await page.setViewportSize({ width: 375, height: 1200 });
+  await expect.poll(() => page.locator('.app-shell').evaluate((element) => element.getBoundingClientRect().height)).toBeLessThanOrEqual(761);
+  await expect(page.getByRole('textbox', { name: 'Description de la page', exact: true })).toBeVisible();
+  await expect(page.locator('.workspace-mobile-nav')).toBeVisible();
 });
 
 test('conserver le fond sauvegarde le choix et préserve le contenu de la page existante', async ({ page }) => {

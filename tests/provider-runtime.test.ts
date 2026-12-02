@@ -16,7 +16,52 @@ test('aucune configuration ne crée pas de job IA ou d’outil fournisseur', () 
 });
 
 test('la configuration incomplète est refusée au démarrage', () => {
-  assert.throws(() => createSuggestionRuntime(new MemoryProjectStore(heroProject()), { MANIFEST_PROVIDER: 'openai' }), ProviderRuntimeConfigError);
+  const runtime = createSuggestionRuntime(new MemoryProjectStore(heroProject()), { MANIFEST_PROVIDER: 'openai' });
+  assert.equal(runtime?.getProviderRegistry().providers.find((p) => p.id === 'custom')?.status, 'error');
+});
+
+test('une configuration API incomplète n’est pas masquée par le gestionnaire OAuth', () => {
+  const auth = {
+    getStatus: () => ({ status: 'disconnected', usageMode: 'none' }),
+  } as unknown as ChatGPTAuthManager;
+  const runtime = createSuggestionRuntime(new MemoryProjectStore(heroProject()), { MANIFEST_PROVIDER: 'openai', MANIFEST_API_KEY: 'secret-test' }, undefined, auth);
+  assert.equal(runtime?.getProviderRegistry().providers.find((p) => p.id === 'custom')?.errorCode, 'MISSING_CREDENTIAL');
+  assert.doesNotMatch(JSON.stringify(runtime?.getProviderRegistry()), /secret-test/);
+});
+
+test('OpenAI utilise son endpoint officiel quand aucune base API n’est fournie', async () => {
+  let seenUrl = '';
+  const runtime = createSuggestionRuntime(new MemoryProjectStore(heroProject()), {
+    MANIFEST_PROVIDER: 'openai', MANIFEST_MODEL: 'test-model', MANIFEST_API_KEY: 'temporary-test-key',
+  }, async (url) => {
+    seenUrl = url;
+    return ok({ choices: [{ message: { content: '{"operations":[{"op":"update_props","pageId":"page-home","blockId":"block-hero","props":{"animation":"none"}}]}' } }] });
+  });
+  assert.ok(runtime);
+  const job = runtime.start('project-m0', {
+    idempotencyKey: 'official-openai-base', expectedDraftVersion: 0, editorSessionId: 'session-1', intentEpoch: 1,
+    intent: 'Sans animation', provider: 'openai', model: 'test-model', mode: 'direct', selectedPageId: 'page-home', selectedBlockId: null,
+  });
+  assert.equal((await runtime.waitForCompletion(job.jobId)).state, 'succeeded');
+  assert.equal(seenUrl, 'https://api.openai.com/v1/chat/completions');
+});
+
+test('une base API reste obligatoire pour les fournisseurs compatibles non OpenAI', () => {
+  const runtime = createSuggestionRuntime(new MemoryProjectStore(heroProject()), {
+    MANIFEST_PROVIDER: 'deepseek', MANIFEST_MODEL: 'test-model', MANIFEST_API_KEY: 'temporary-test-key',
+  });
+  assert.equal(runtime?.getProviderRegistry().providers.find((p) => p.id === 'custom')?.status, 'error');
+});
+
+test('une adresse API invalide ne bloque pas le démarrage, avec ou sans OAuth', () => {
+  const auth = { getStatus: () => ({ status: 'disconnected', usageMode: 'none' }) } as unknown as ChatGPTAuthManager;
+  for (const url of ['pas une URL', 'http://example.com/v1', 'https://user:secret@example.com']) {
+    for (const manager of [undefined, auth]) {
+      const runtime = createSuggestionRuntime(new MemoryProjectStore(heroProject()), { MANIFEST_PROVIDER: 'openai', MANIFEST_MODEL: 'test-model', MANIFEST_API_KEY: 'test-key', MANIFEST_API_BASE_URL: url }, undefined, manager);
+      assert.equal(runtime?.getProviderRegistry().providers.find((provider) => provider.id === 'custom')?.status, 'error');
+      assert.doesNotMatch(JSON.stringify(runtime?.getProviderRegistry()), /test-key|user:secret/);
+    }
+  }
 });
 
 test('la configuration hôte injecte la clé seulement dans l’adaptateur', async () => {
@@ -98,7 +143,8 @@ test('un modèle ChatGPT et l’API facturée distinctement peuvent coexister sa
 
 test('le runtime n’accepte que les fournisseurs au protocole compatible actuel', () => {
   const config = { MANIFEST_PROVIDER: 'anthropic', MANIFEST_MODEL: 'model', MANIFEST_API_BASE_URL: 'https://api.example.test', MANIFEST_API_KEY: 'dummy' };
-  assert.throws(() => createSuggestionRuntime(new MemoryProjectStore(heroProject()), config), ProviderRuntimeConfigError);
+  const runtime = createSuggestionRuntime(new MemoryProjectStore(heroProject()), config);
+  assert.equal(runtime?.getProviderRegistry().providers.find((p) => p.id === 'custom')?.status, 'error');
 });
 
 test('aucune métadonnée MCP ne révèle la clé pendant le cycle suggestion', async (t) => {

@@ -68,6 +68,7 @@ export function ModelProviderPanel({
   return (
     <fieldset className="model-provider" aria-describedby="model-provider-help">
       <legend>Suggestions par modèle</legend>
+      {registry.providers.some((provider) => provider.status === 'error' && provider.label === 'Configuration API incomplète') && <p role="alert">La configuration de l’API est incomplète ou invalide. Corrige les paramètres du serveur puis redémarre Manifest. La connexion ChatGPT reste disponible séparément.</p>}
       <p className="provider-connection" data-configured={Boolean(selected)}><span className="connection-dot" aria-hidden="true" />{loading ? 'Lecture des modèles…' : unavailable ? 'Registre des modèles indisponible' : selected ? `${selected.provider.label} · configuré` : configured.length ? 'Choisis un modèle pour activer les suggestions' : authEnabled ? 'Aucun modèle configuré' : 'Aucune API modèle configurée'}</p>
       {unavailable && <button type="button" className="button provider-retry" onClick={onRetry} disabled={loading}>Réessayer la connexion</button>}
       {configured.length > 0 && <>
