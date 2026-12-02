@@ -138,6 +138,9 @@ function Editor() {
   const [systemReducedMotion, setSystemReducedMotion] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [motionPreviewOverride, setMotionPreviewOverride] = useState(false);
   const [description, setDescription] = useState('');
+  // A slash command on its own final line is an editor instruction, never a
+  // design prompt. Keep the prior intent stable even while the command is typed.
+  const intentDescription = description.replace(/(?:^|\n)[ \t]*\/(?:v(?:a(?:l(?:i(?:d(?:a(?:t(?:e)?)?)?)?)?)?)?)?[ \t]*$/i, '').trimEnd();
   const [composing, setComposing] = useState(false);
   // Manifest always reacts to a settled description. A selected provider uses
   // the same debounce; without one, the disclosed local rules remain available.
@@ -157,6 +160,10 @@ function Editor() {
   const [chatGPTPollEpoch, setChatGPTPollEpoch] = useState(0);
   const [reportTab, setReportTab] = useState<'report' | 'version'>('report');
   const [reportFeedback, setReportFeedback] = useState('');
+  const [reportBusy, setReportBusy] = useState(false);
+  const [deliveryLock, setDeliveryLock] = useState<'sent' | 'uncertain' | null>(null);
+  const [reportView, setReportView] = useState<{ snapshot: Snapshot; description: string; model: string; analysis: string; version: number; dirty: boolean; hash: string; storage: string }>();
+  const frozenReport = useRef('');
   const [history, setHistory] = useState<{ past: Snapshot[]; future: Snapshot[] }>({ past: [], future: [] });
   const [feedback, setFeedback] = useState('');
   useEffect(() => {
@@ -185,7 +192,7 @@ function Editor() {
   const handledLaunch = useRef(new Set<string>());
   const descriptionEdited = useRef(false);
   const launchBusy = Boolean(launchCandidate || pendingLaunchBackground);
-  const { analysis, phase: analysisPhase, runNow: analyzeNow } = useLocalAnalysis(description, working, automaticAnalysis, composing || launchBusy);
+  const { analysis, phase: analysisPhase, runNow: analyzeNow } = useLocalAnalysis(intentDescription, working, automaticAnalysis, composing || launchBusy);
 
   useEffect(() => {
     let disposed = false, current: EditorTransport | undefined;
@@ -440,17 +447,17 @@ function Editor() {
   const selectedProviderModel = selectedModel(providerRegistry, modelSelection);
   const activeModel = modelUsageAllowed(selectedProviderModel, chatGPTAuthStatus) ? selectedProviderModel : undefined;
   const modelSuggestion = useModelSuggestions({
-    transport, project: confirmed, snapshot: working, description, providerId: activeModel?.provider.id ?? null,
+    transport, project: confirmed, snapshot: working, description: intentDescription, providerId: activeModel?.provider.id ?? null,
     modelId: activeModel?.model.id ?? null, automatic: automaticAnalysis && !launchBusy, composing: composing || launchBusy, dirty,
   });
   // A previous model preview belongs to that provider selection. When the user
   // returns to local rules, it must not mask a fresh local candidate.
   const modelProposal = activeModel ? modelSuggestion.proposal : undefined;
   const proposalProjection = { snapshot: modelSuggestion.previewSnapshot ?? working, error: modelProposal && modelSuggestion.phase === 'ready' && !modelSuggestion.previewSnapshot ? 'Cette proposition ne peut pas être affichée.' : '' };
-  const proposalEligible = Boolean(!launchBusy && modelProposal && modelProposal.status === 'ready' && modelSuggestion.phase === 'ready' && modelSuggestion.intent === description.trim() && modelProposal.baseDraftVersion === confirmed?.draftVersion && !dirty && !composing && modelSuggestion.providerId === activeModel?.provider.id && modelSuggestion.modelId === activeModel?.model.id && modelSuggestion.previewSnapshot);
+  const proposalEligible = Boolean(!launchBusy && modelProposal && modelProposal.status === 'ready' && modelSuggestion.phase === 'ready' && modelSuggestion.intent === intentDescription.trim() && modelProposal.baseDraftVersion === confirmed?.draftVersion && !dirty && !composing && modelSuggestion.providerId === activeModel?.provider.id && modelSuggestion.modelId === activeModel?.model.id && modelSuggestion.previewSnapshot);
   const previewingProposal = Boolean(proposalEligible && !proposalProjection.error);
   const previewingPreviousProposal = Boolean(!launchBusy && modelProposal && !previewingProposal && modelSuggestion.previewSnapshot);
-  const previewingLocalCandidate = Boolean(!launchBusy && localPreview && !activeModel && !modelProposal && !composing && isAnalysisCurrent(localPreview.analysis, description, working));
+  const previewingLocalCandidate = Boolean(!launchBusy && localPreview && !activeModel && !modelProposal && !composing && isAnalysisCurrent(localPreview.analysis, intentDescription, working));
   const previewingLaunch = Boolean(launchCandidate && working && launchCandidate.baseSignature === stableStringify(working));
   const previewingAnyProposal = previewingLaunch || previewingProposal || previewingPreviousProposal || previewingLocalCandidate;
   useEffect(() => {
@@ -473,7 +480,7 @@ function Editor() {
   useEffect(() => { if (localPreview && !previewingLocalCandidate) setLocalPreview(undefined); }, [localPreview, previewingLocalCandidate]);
   useEffect(() => {
     if (!analysis || !working || !analysis.hints.length || activeModel || modelProposal || launchBusy || composing) return;
-    if (!isAnalysisCurrent(analysis, description, working)) return;
+    if (!isAnalysisCurrent(analysis, intentDescription, working)) return;
     const operations = localPreviewOperations(analysis);
     if (!operations.length) return;
     try {
@@ -485,7 +492,7 @@ function Editor() {
     } catch {
       // Rules that cannot be safely projected stay suggestions; no partial or free-form code runs.
     }
-  }, [analysis, working, activeModel, modelProposal, launchBusy, composing, description]);
+  }, [analysis, working, activeModel, modelProposal, launchBusy, composing, intentDescription]);
   const proposalProvenance = useRef(new Map<string, { providerId: string; modelId: string }>());
   if (proposalEligible && modelProposal && modelSuggestion.providerId && modelSuggestion.modelId && !proposalProvenance.current.has(modelProposal.id)) {
     proposalProvenance.current.set(modelProposal.id, { providerId: modelSuggestion.providerId, modelId: modelSuggestion.modelId });
@@ -509,7 +516,8 @@ function Editor() {
   }
 
   function updateDescription(next: string) {
-    if (launchCandidate || pendingLaunchBackground) {
+    const nextIntent = next.replace(/(?:^|\n)[ \t]*\/(?:v(?:a(?:l(?:i(?:d(?:a(?:t(?:e)?)?)?)?)?)?)?)?[ \t]*$/i, '').trimEnd();
+    if ((launchCandidate || pendingLaunchBackground) && nextIntent !== intentDescription) {
       setLaunchCandidate(undefined);
       setPendingLaunchBackground(undefined);
       setLaunchFeedback('Ta nouvelle description remplace le fond reçu. La lecture automatique reprend après une pause.');
@@ -677,7 +685,7 @@ function Editor() {
 
   function applyHint(hint: DesignHint) {
     if (!workingRef.current || !analysis || previewingAnyProposal || savingRef.current) return;
-    if (analysis.description !== description.trim()) { setFeedback('La description a changé. Attends les nouvelles pistes avant de choisir.'); return; }
+    if (analysis.description !== intentDescription.trim()) { setFeedback('La description a changé. Attends les nouvelles pistes avant de choisir.'); return; }
     try {
       const next = applyDesignHint(workingRef.current, analysis, hint.id);
       edit(next, `hint-${hint.id}`); setSyncEpoch((value) => value + 1);
@@ -707,7 +715,7 @@ function Editor() {
   function keepLocalCandidate() {
     if (!workingRef.current || !localPreview || !previewingLocalCandidate || savingRef.current || conflict) return;
     try {
-      if (!isAnalysisCurrent(localPreview.analysis, description, workingRef.current)) throw new Error('La description ou la page a changé depuis cet aperçu.');
+      if (!isAnalysisCurrent(localPreview.analysis, intentDescription, workingRef.current)) throw new Error('La description ou la page a changé depuis cet aperçu.');
       const next = applyOperations(workingRef.current, localPreview.operations);
       edit(next, 'keep-local-candidate', true); setLocalPreview(undefined); setSyncEpoch((value) => value + 1);
       setFeedback('Proposition locale conservée. Elle sera enregistrée après une courte pause.');
@@ -719,6 +727,14 @@ function Editor() {
   }
 
   function openReport(nextTab: 'report' | 'version') {
+    if (previewingPreviousProposal || saving || conflict || ['starting', 'running', 'syncing', 'typing'].includes(modelSuggestion.phase) || (intentDescription.trim() && !activeModel && analysisPhase === 'typing' && !previewingLaunch)) {
+      setFeedback('Attends la fin de l’analyse et résous les modifications en cours avant de préparer le rapport.');
+      return;
+    }
+    const report = JSON.stringify(reportDocument(), null, 2);
+    if (report !== frozenReport.current) setDeliveryLock(null);
+    frozenReport.current = report;
+    setReportView({ snapshot: structuredClone(canvasSnapshot!), description: intentDescription, model: reportModelLabel, analysis: reportAnalysisLabel, version: confirmed!.draftVersion, dirty, hash: confirmed!.contentHash, storage: transport?.kind === 'mcp' ? 'Serveur de qualification en mémoire' : transport?.kind === 'browser-local' ? 'Ce navigateur · sept jours' : 'Cette session uniquement' });
     setReportTab(nextTab); setReportFeedback(''); reportDialog.current?.showModal();
   }
 
@@ -743,12 +759,13 @@ function Editor() {
     const capturedProvenance = modelProposal ? proposalProvenance.current.get(modelProposal.id) : undefined;
     const proposalProvider = capturedProvenance && providerRegistry.providers.find((provider) => provider.id === capturedProvenance.providerId);
     const proposalModel = proposalProvider?.models.find((model) => model.id === capturedProvenance?.modelId);
-    const localAnalysisIsCurrent = Boolean(analysis);
+    const localAnalysisIsCurrent = isAnalysisCurrent(analysis, intentDescription, working);
     return {
       format: 'manifest.design-report.v1',
       project: { projectId: confirmed?.projectId, draftVersion: confirmed?.draftVersion, contentHash: confirmed?.contentHash, snapshot: confirmed?.snapshot },
       workingCopy: { hasUncommittedChanges: dirty, snapshot: working, previewedProposal: previewingProposal ? proposalProjection.snapshot : null, previewedLocalCandidate: previewingLocalCandidate ? localPreview!.snapshot : null, previewedLaunch: previewingLaunch ? launchCandidate!.snapshot : null },
-      brief: { description, persisted: false, receivedFromChat: launchContext ?? null },
+      visibleSnapshot: canvasSnapshot,
+      brief: { description: intentDescription, persisted: false, receivedFromChat: launchContext ?? null },
       modelSelection: modelSelectionDeclaration(providerRegistry, modelSelection),
       analysis: {
         source: capturedProvenance ? 'provider' : modelProposal ? 'unattributed' : localAnalysisIsCurrent ? 'local-rules' : 'none',
@@ -763,7 +780,7 @@ function Editor() {
         provenanceStatus: capturedProvenance ? 'captured-at-first-eligible-preview' : modelProposal ? 'unavailable-in-proposal-contract' : localAnalysisIsCurrent ? 'local-rules' : 'none',
         recognized: modelProposal ? null : analysis ? analysis.recognized : null,
       },
-      localAnalysis: analysis ? { source: 'local-rules', status: 'ready', upToDate: true, recognized: analysis.recognized } : null,
+      localAnalysis: localAnalysisIsCurrent && analysis ? { source: 'local-rules', status: 'ready', upToDate: true, recognized: analysis.recognized } : null,
       modelSuggestion: modelProposal ? {
         id: modelProposal.id,
         jobId: modelProposal.jobId,
@@ -777,19 +794,34 @@ function Editor() {
         operations: modelProposal.operations,
         explanation: modelProposal.explanation,
       } : null,
-      capabilities: { approvedRevision: false, codeExport: false, modelInference: Boolean(modelProposal || activeModel) },
+      capabilities: { approvedRevision: false, codeExport: false, modelInference: Boolean(modelProposal && capturedProvenance) },
     };
   }
 
   async function copyReport() {
-    try { await navigator.clipboard.writeText(JSON.stringify(reportDocument(), null, 2)); setReportFeedback('Rapport copié. Les réglages non enregistrés y sont identifiés séparément.'); }
+    try { await navigator.clipboard.writeText(frozenReport.current); setReportFeedback('Rapport copié. Les réglages non enregistrés y sont identifiés séparément.'); }
     catch { setReportFeedback('La copie n’est pas disponible ici. Télécharge le rapport pour le conserver.'); }
   }
 
   function downloadReport() {
-    const url = URL.createObjectURL(new Blob([JSON.stringify(reportDocument(), null, 2)], { type: 'application/json' }));
+    const url = URL.createObjectURL(new Blob([frozenReport.current], { type: 'application/json' }));
     const link = document.createElement('a'); link.href = url; link.download = 'manifest-rapport-design.json'; link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000); setReportFeedback('Rapport préparé pour téléchargement. Il décrit un brouillon, sans code exporté.');
+  }
+
+  async function sendReport() {
+    if (reportBusy || deliveryLock) return;
+    if (/(?:\bsk-[A-Za-z0-9_-]{16,}|\bBearer\s+[A-Za-z0-9._~+\/-]{16,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)/i.test(frozenReport.current)) {
+      setReportFeedback('Un secret possible figure dans le rapport. Retire-le avant la transmission.'); return;
+    }
+    if (!transport?.sendReport) { setReportFeedback('La transmission au chat est indisponible. Copie ou télécharge le rapport.'); return; }
+    setReportBusy(true);
+    try {
+      const result = await transport.sendReport(frozenReport.current);
+      if (result.status === 'sent' || result.status === 'uncertain') setDeliveryLock(result.status);
+      setReportFeedback(result.status === 'sent' ? 'Rapport transmis à l’hôte. Vérifie la réponse dans le chat.' : result.status === 'unavailable' ? 'La transmission au chat est indisponible. Copie ou télécharge le rapport.' : result.status === 'rejected' ? 'L’hôte a refusé la transmission. Le rapport reste disponible.' : 'Résultat incertain : vérifie le chat avant de réessayer pour éviter un doublon.');
+    } catch { setDeliveryLock('uncertain'); setReportFeedback('Résultat incertain : vérifie le chat avant de réessayer pour éviter un doublon.'); }
+    finally { setReportBusy(false); }
   }
 
   async function retryProviderRegistry() {
@@ -856,7 +888,7 @@ function Editor() {
             <div className="panel-heading"><span className="panel-symbol" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M4 4h12M4 8h12M4 12h8M4 16h5" /></svg></span><h2 id="description-title">Décrivez votre interface</h2><span className="local-label">M0</span></div>
             <div className="description-body"><p>Décris la page ; son aperçu et les suggestions restent dans cet espace.</p><p className="launch-status" role="status">{launchFeedback || 'Aucune demande transmise par le chat. Écris ici pour commencer.'}</p>{pendingLaunchBackground && <div className="pending-launch"><button className="button" disabled={dirty || saving || previewingAnyProposal} onClick={resumeLaunchBackground}>Reprendre le fond reçu</button><button className="text-button" onClick={() => { setPendingLaunchBackground(undefined); setLaunchFeedback('Fond reçu ignoré. Le brouillon reste inchangé.'); }}>Ignorer le fond reçu</button></div>}{pendingLaunchText && <div className="pending-launch"><p>Une nouvelle demande est arrivée. Ton texte est conservé.</p><button className="button" onClick={() => { updateDescription(pendingLaunchText); setPendingLaunchText(undefined); }}>Utiliser la demande reçue</button></div>}
               <label className="sr-only" htmlFor="page-description">Description de la page</label>
-              <div className="description-composer"><textarea ref={descriptionInput} id="page-description" className="description-input resize-none" value={description} onChange={(event) => updateDescription(event.target.value)} onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)} maxLength={6000} placeholder="Décrivez la page et les composants que vous imaginez…" aria-describedby="description-help" /><div className="composer-foot"><span>{description.length.toLocaleString('fr-FR')} / 6 000</span>{description && <button className="text-button" onClick={() => { updateDescription(''); descriptionInput.current?.focus(); }}>Effacer</button>}</div></div>
+              <div className="description-composer"><textarea ref={descriptionInput} id="page-description" className="description-input resize-none" value={description} onChange={(event) => updateDescription(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !composing && /(?:^|\n)[ \t]*\/validate[ \t]*$/i.test(description)) { event.preventDefault(); setDescription(intentDescription); openReport('report'); } }} onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)} maxLength={6000} placeholder="Décrivez la page et les composants que vous imaginez…" aria-describedby="description-help" /><div className="composer-foot"><span>{description.length.toLocaleString('fr-FR')} / 6 000</span>{description && <button className="text-button" onClick={() => { updateDescription(''); descriptionInput.current?.focus(); }}>Effacer</button>}</div></div>
               <div className="intent-status" role="status" aria-live="polite"><span className="intent-status__icon" aria-hidden="true"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="7" /><path d="M10 6v4l2.5 1.5" /></svg></span><span><strong>{inputStatusTitle}</strong><small>{inputStatusDetail}</small></span></div>
               <div className="analysis-preference" role="note"><span>{activeModel ? activeModel.provider.protocol === 'openai-responses' ? 'Suggestions du forfait ChatGPT' : `Suggestions ${activeModel.provider.label}` : 'Suggestions locales'}</span><span>après {(DESCRIPTION_PAUSE_MS / 1000).toLocaleString('fr-FR')} s de pause</span></div>
               <button className="button analyze-button" onClick={() => { if (activeModel && ['starting', 'running'].includes(modelSuggestion.phase)) modelSuggestion.cancelCurrent(); else { analyzeNow(); modelSuggestion.runNow(); } }} disabled={launchBusy || (['starting', 'running'].includes(modelSuggestion.phase) ? false : !description.trim() || composing)}>{activeModel && ['starting', 'running'].includes(modelSuggestion.phase) ? 'Annuler la génération' : 'Proposer maintenant'}<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h11M10 5l5 5-5 5" /></svg></button>
@@ -894,7 +926,7 @@ function Editor() {
 
       <footer className="statusbar"><span className="save-state" role="status" aria-live="polite"><span className="connection-dot" aria-hidden="true" />{feedback || saveLabel}</span><span>{connectionLabel}</span><button className="text-button footer-version" onClick={() => openReport('version')}>Brouillon v{confirmed.draftVersion}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" /></svg></button></footer>
       <dialog ref={reloadDialog} className="dialog" aria-labelledby="reload-title"><h2 id="reload-title">Recharger la version enregistrée ?</h2><p>Les réglages non enregistrés de cette page seront remplacés. Tu peux d’abord télécharger ton brouillon.</p><div className="dialog-actions"><button className="button" autoFocus onClick={() => reloadDialog.current?.close()}>Garder mes réglages</button><button className="button" onClick={downloadDraft}>Télécharger le brouillon</button><button className="button button--primary" disabled={saving} onClick={() => void reloadConfirmed()}>Recharger la version</button></div></dialog>
-      <dialog ref={reportDialog} className="dialog report-dialog" aria-labelledby="report-title"><header className="report-header"><div><span>Manifest / état du projet</span><h2 id="report-title">Rapport & version</h2></div><button className="icon-button" aria-label="Fermer le rapport" autoFocus onClick={() => reportDialog.current?.close()}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M5 15L15 5" /></svg></button></header><div className="report-tabs" role="group" aria-label="Contenu du rapport"><button aria-pressed={reportTab === 'report'} onClick={() => setReportTab('report')}>Rapport de conception</button><button aria-pressed={reportTab === 'version'} onClick={() => setReportTab('version')}>Version du brouillon</button></div>{reportTab === 'report' ? <div className="report-content"><div className="report-summary"><span className="report-document-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5zM14 3v5h5M8 12h8M8 16h6" /></svg></span><div><h3>{working.projectTitle}</h3><p>Une page · {hasWorkingHero ? 'un composant' : 'aucun composant'} · trois couleurs</p></div></div><section className="report-section"><h3>Intention de conception</h3><p className={description ? '' : 'muted'}>{description || 'Aucune description saisie dans cette session.'}</p><small>Cette description est temporaire et n’a pas été enregistrée avec le brouillon.</small></section><section className="report-section"><h3>Palette actuelle</h3><div className="report-palette">{COLOR_TOKEN_NAMES.map((name) => <div key={name}><i style={{ backgroundColor: working.theme.tokens[name].value }} aria-hidden="true" /><span>{labels[name]}</span><code>{working.theme.tokens[name].value.toUpperCase()}</code></div>)}</div></section><section className="report-section"><h3>Analyse</h3><p>{reportModelLabel}</p><p>{reportAnalysisLabel}</p><small>Le rapport distingue la version enregistrée, la copie de travail et la proposition prévisualisée.</small></section></div> : <div className="report-content"><div className="version-card"><span>Version chargée</span><strong>v{confirmed.draftVersion}</strong><p>{dirty ? 'Des modifications restent à enregistrer.' : 'Le document ouvert correspond à cette version.'}</p></div><dl className="version-details"><div><dt>Projet</dt><dd>{working.projectTitle}</dd></div><div><dt>Conservation</dt><dd>{transport.kind === 'mcp' ? 'Serveur de qualification en mémoire' : transport.kind === 'browser-local' ? 'Ce navigateur · sept jours' : 'Cette session uniquement'}</dd></div><div><dt>Révision approuvée</dt><dd>Aucune — brouillon de travail</dd></div><div className="hash-detail"><dt>Empreinte du document enregistré</dt><dd><code>{confirmed.contentHash}</code></dd></div></dl><p className="report-limit">Cette étape ne crée pas encore d’historique de versions approuvées ni d’export de code. Le numéro ci-dessus suit les sauvegardes du brouillon.</p></div>}<footer className="report-footer"><p role="status" aria-live="polite">{reportFeedback || 'Un rapport de conception, prêt à être partagé.'}</p><div><button className="button" onClick={downloadReport}>Télécharger le rapport JSON</button><button className="button button--primary" onClick={() => void copyReport()}>Copier le rapport</button></div></footer></dialog>
+      <dialog ref={reportDialog} className="dialog report-dialog" aria-labelledby="report-title"><header className="report-header"><div><span>Manifest / état du projet</span><h2 id="report-title">Rapport & version</h2></div><button className="icon-button" aria-label="Fermer le rapport" autoFocus onClick={() => reportDialog.current?.close()}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M5 15L15 5" /></svg></button></header><div className="report-tabs" role="group" aria-label="Contenu du rapport"><button aria-pressed={reportTab === 'report'} onClick={() => setReportTab('report')}>Rapport de conception</button><button aria-pressed={reportTab === 'version'} onClick={() => setReportTab('version')}>Version du brouillon</button></div>{reportTab === 'report' ? <div className="report-content"><div className="report-summary"><span className="report-document-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5zM14 3v5h5M8 12h8M8 16h6" /></svg></span><div><h3>{reportView?.snapshot.projectTitle}</h3><p>Une page · {reportView?.snapshot.pages[0]?.catalogPage ? 'composition catalogue' : reportView?.snapshot.pages[0]?.composition.content.length ? 'un composant' : 'page vide'} · trois couleurs</p></div></div><section className="report-section"><h3>Intention de conception</h3><p className={reportView?.description ? '' : 'muted'}>{reportView?.description || 'Aucune description saisie dans cette session.'}</p><small>Cette description est temporaire et n’a pas été enregistrée avec le brouillon.</small></section><section className="report-section"><h3>Palette actuelle</h3><div className="report-palette">{COLOR_TOKEN_NAMES.map((name) => <div key={name}><i style={{ backgroundColor: reportView?.snapshot.theme.tokens[name].value }} aria-hidden="true" /><span>{labels[name]}</span><code>{reportView?.snapshot.theme.tokens[name].value.toUpperCase()}</code></div>)}</div></section><section className="report-section"><h3>Analyse</h3><p>{reportView?.model}</p><p>{reportView?.analysis}</p><small>Le rapport distingue la version enregistrée, la copie de travail et la proposition prévisualisée. Aucune révision durable n’est créée.</small></section><details className="report-section"><summary>Voir les données du rapport</summary><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{frozenReport.current}</pre></details></div> : <div className="report-content"><div className="version-card"><span>Version chargée</span><strong>v{reportView?.version}</strong><p>{reportView?.dirty ? 'Des modifications restent à enregistrer.' : 'Le document ouvert correspond à cette version.'}</p></div><dl className="version-details"><div><dt>Projet</dt><dd>{reportView?.snapshot.projectTitle}</dd></div><div><dt>Conservation</dt><dd>{reportView?.storage}</dd></div><div><dt>Révision approuvée</dt><dd>Aucune — brouillon de travail</dd></div><div className="hash-detail"><dt>Empreinte du document enregistré</dt><dd><code>{reportView?.hash}</code></dd></div></dl><p className="report-limit">Cette étape ne crée pas encore d’historique de versions approuvées ni d’export de code. Le numéro ci-dessus suit les sauvegardes du brouillon.</p></div>}<footer className="report-footer"><p role="status" aria-live="polite">{reportFeedback || (deliveryLock === 'sent' ? 'Ce rapport a déjà été transmis à l’hôte.' : deliveryLock === 'uncertain' ? 'Résultat incertain : vérifie le chat avant de réessayer.' : 'Un rapport de conception, prêt à être partagé.')}</p><div><button className="button" disabled={reportBusy || Boolean(deliveryLock)} onClick={() => void sendReport()}>{reportBusy ? 'Transmission…' : 'Transmettre au chat'}</button>{deliveryLock === 'uncertain' && <button className="button" onClick={() => { setDeliveryLock(null); setReportFeedback('Nouvel envoi autorisé : il peut créer un doublon si le chat a déjà reçu le rapport.'); }}>Autoriser un nouvel envoi</button>}<button className="button" onClick={downloadReport}>Télécharger le rapport JSON</button><button className="button button--primary" onClick={() => void copyReport()}>Copier le rapport</button></div></footer></dialog>
     </div>
   );
 }

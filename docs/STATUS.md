@@ -1,5 +1,11 @@
 # Manifest — suivi du projet
 
+## Rapport /validate — essai 0.2.2
+
+- `/validate` sur une ligne séparée puis Entrée prépare un rapport figé du contenu visible. La copie, le téléchargement et la demande explicite de transmission à l'hôte sont disponibles ; les résultats refusé, indisponible et incertain restent visibles. Aucun renvoi automatique après résultat incertain.
+- Tests : 82 intégration M0, 4 parcours navigateur ciblés et typecheck réussis. L'hôte de transmission est simulé ; aucun envoi réel dans ChatGPT n'est démontré. La détection des secrets est limitée aux motifs connus.
+- Le plugin privé 0.2.2 est mis à jour. Le rapport décrit un brouillon ou candidat, sans révision durable ni export applicatif. ARC-01 et REV-01 ne sont pas clos.
+
 ## Correctifs de reprise — 2 décembre 2026
 
 - La release privée 0.2.1 a été publiée avec le plafond de hauteur embarquée et le contrôle d'intégrité du paquet. Son chargement réel dans un nouveau chat et OAuth restent à vérifier.

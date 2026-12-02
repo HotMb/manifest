@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const STORAGE_KEY = 'design-workbench:m0:project-m0:v1';
@@ -26,6 +26,45 @@ async function openEmpty(page: Page) {
   await expect(page.getByRole('region', { name: 'Canevas vide', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Ajouter une section d’accueil', exact: true })).toBeVisible();
 }
+
+test('/validate prépare le rapport du candidat visible sans envoyer la commande au modèle', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await openEmpty(page);
+  const input = page.getByRole('textbox', { name: 'Description de la page', exact: true });
+  await input.fill('Un tableau de bord de ventes avec des nuages animés');
+  await expect(page.getByRole('main', { name: 'Aperçu du candidat local', exact: true })).toBeVisible({ timeout: 10000 });
+  await input.press('End');
+  await input.press('Shift+Enter');
+  await input.pressSequentially('/validate');
+  await input.press('Enter');
+  const report = page.getByRole('dialog', { name: 'Rapport & version' });
+  await expect(report).toBeVisible();
+  await expect(input).toHaveValue('Un tableau de bord de ventes avec des nuages animés');
+  await report.getByRole('button', { name: 'Transmettre au chat' }).click();
+  await expect(report.getByRole('status')).toContainText('indisponible');
+  await expect(report.getByRole('button', { name: 'Copier le rapport' })).toBeVisible();
+  await expect(report.getByRole('button', { name: 'Télécharger le rapport JSON' })).toBeVisible();
+  const downloadPromise = page.waitForEvent('download');
+  await report.getByRole('button', { name: 'Télécharger le rapport JSON' }).click();
+  const download = await downloadPromise;
+  const saved = JSON.parse(readFileSync((await download.path())!, 'utf8'));
+  expect(saved.brief.description).toBe('Un tableau de bord de ventes avec des nuages animés');
+  expect(saved.visibleSnapshot.pages[0].catalogPage).toBeTruthy();
+  expect(saved.capabilities.approvedRevision).toBe(false);
+});
+
+test('/validate bloque la transmission si un secret reconnaissable figure dans le brief', async ({ page }) => {
+  await openEmpty(page);
+  const input = page.getByRole('textbox', { name: 'Description de la page', exact: true });
+  await input.fill('Créer une carte. sk-test0123456789abcdef012345');
+  await expect(page.getByText('Pistes locales prêtes')).toBeVisible({ timeout: 10000 });
+  await input.fill('Créer une carte. sk-test0123456789abcdef012345\n/validate');
+  await input.press('Enter');
+  const report = page.getByRole('dialog', { name: 'Rapport & version' });
+  await expect(report).toBeVisible();
+  await report.getByRole('button', { name: 'Transmettre au chat' }).click();
+  await expect(report.getByRole('status')).toContainText('secret possible');
+});
 
 test('un nouveau projet affiche un canevas blanc réellement vide, sans Hero ni champs de bloc', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });

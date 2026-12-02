@@ -10,7 +10,7 @@ const packageDir = join(fileURLToPath(new URL('.', import.meta.url)), 'dist/pack
 const config = JSON.parse(await readFile(join(packageDir, 'mcp.json'), 'utf8'));
 const plugin = JSON.parse(await readFile(join(packageDir, 'plugin.json'), 'utf8'));
 const packageInfo = JSON.parse(await readFile(join(packageDir, 'PACKAGE-INFO.json'), 'utf8'));
-assert.equal(plugin.version, '0.2.1');
+assert.equal(plugin.version, '0.2.2');
 assert.equal(packageInfo.version, plugin.version);
 assert.match(packageInfo.serverSha256, /^[a-f0-9]{64}$/);
 assert.match(packageInfo.editorSha256, /^[a-f0-9]{64}$/);

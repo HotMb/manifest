@@ -3,7 +3,7 @@ import type { EditorLaunchContext, M0Project } from '@design-workbench/m0-contra
 import { mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-type LaunchTestState = { project: M0Project; commits: number; modelCalls: number };
+type LaunchTestState = { project: M0Project; commits: number; modelCalls: number; reports: string[] };
 type LaunchTestWindow = Window & { __manifestLaunchTest: { state(): LaunchTestState; emit(context: EditorLaunchContext): void; resumeCommits(): void } };
 
 const blackLaunch: EditorLaunchContext = {
@@ -11,12 +11,12 @@ const blackLaunch: EditorLaunchContext = {
   userRequest: 'Ouvre l’éditeur Manifest et affiche un fond noir.', backgroundColor: '#000000',
 };
 
-async function installLaunchTransport(page: Page, launch: EditorLaunchContext, options: { existingHero?: boolean; draftVersion?: number; configuredModel?: boolean; autoModel?: boolean; holdCommits?: boolean; lockedTheme?: boolean; embeddedLayout?: boolean } = {}) {
+async function installLaunchTransport(page: Page, launch: EditorLaunchContext, options: { existingHero?: boolean; draftVersion?: number; configuredModel?: boolean; autoModel?: boolean; holdCommits?: boolean; lockedTheme?: boolean; embeddedLayout?: boolean; reportResult?: 'sent' | 'uncertain' } = {}) {
   // Simulate only the host boundary. The real Editor and shared document operations execute.
   // No provider API or native conversation is consulted by this fixture.
   await page.route('**/packages/host-adapters/src/index.ts*', (route) => route.fulfill({ contentType: 'text/javascript', body: `
     import { initialProject, createHeroBlock, applyOperations, hashSnapshot, validateCommand, disconnectedProviderRegistry } from ${JSON.stringify(route.request().url().replace(/host-adapters\/src\/index\.ts.*$/, 'm0-contract/src/index.ts'))};
-    let project = initialProject(), latest = ${JSON.stringify(launch)}, commits = 0, modelCalls = 0, proposal;
+    let project = initialProject(), latest = ${JSON.stringify(launch)}, commits = 0, modelCalls = 0, proposal, reports = [];
     project.draftVersion = ${options.draftVersion ?? 0};
     if (${Boolean(options.existingHero)}) {
       const block = createHeroBlock(); block.props.title = 'Un contenu déjà conservé';
@@ -28,12 +28,13 @@ async function installLaunchTransport(page: Page, launch: EditorLaunchContext, o
     const waitingCommits = [];
     const listeners = new Set();
     window.__manifestLaunchTest = {
-      state: () => structuredClone({ project, commits, modelCalls }),
+      state: () => structuredClone({ project, commits, modelCalls, reports }),
       emit: (context) => { latest = structuredClone(context); for (const listener of listeners) listener(structuredClone(latest)); },
       resumeCommits: () => { holdCommits = false; for (const resolve of waitingCommits.splice(0)) resolve(); }
     };
     export function createBrowserTransport() { return {
       kind: 'mcp', read: async () => structuredClone(project),
+      sendReport: async (report) => { reports.push(report); return { status: ${JSON.stringify(options.reportResult ?? 'sent')} }; },
       subscribeLaunchContext(listener) { listeners.add(listener); listener(structuredClone(latest)); return () => listeners.delete(listener); },
       readProviderRegistry: async () => ${Boolean(options.configuredModel)} ? ({ schemaVersion: 1, providers: [{ id:'openai', label:'Fournisseur simulé de test', protocol:'openai-responses', status:'configured', supportsBYOK:false, secretConfigured:true, models:[{id:'launch-test-model',label:'Modèle simulé de test',providerId:'openai',capabilities:['structured-output']}]}] }) : disconnectedProviderRegistry(),
       getChatGPTAuthStatus: async () => ${Boolean(options.configuredModel)} ? ({ status:'connected', usageMode:'chatgpt-plan' }) : ({ status:'disconnected', usageMode:'none' }),
@@ -81,6 +82,29 @@ async function state(page: Page) {
 async function emit(page: Page, context: EditorLaunchContext) {
   await page.evaluate((received) => (window as LaunchTestWindow).__manifestLaunchTest.emit(received), context);
 }
+
+for (const result of ['sent', 'uncertain'] as const) test(`le rapport figé empêche un doublon après ${result}`, async ({ page }) => {
+  await installLaunchTransport(page, { id: 'report-initial', projectId: 'project-m0', baseDraftVersion: 0 }, { reportResult: result });
+  const input = page.getByRole('textbox', { name: 'Description de la page', exact: true });
+  await input.fill('Créer une carte bleue');
+  await expect(page.getByText('Pistes locales prêtes')).toBeVisible({ timeout: 10000 });
+  await input.fill('Créer une carte bleue\n/validate');
+  await input.press('Enter');
+  const report = page.getByRole('dialog', { name: 'Rapport & version' });
+  await expect(report).toBeVisible();
+  await emit(page, { id: 'report-later', projectId: 'project-m0', baseDraftVersion: 0, userRequest: 'Une autre demande' });
+  await expect(report.getByText('Créer une carte bleue', { exact: true })).toBeVisible();
+  await report.getByRole('button', { name: 'Transmettre au chat' }).click();
+  const sent = await state(page);
+  expect(sent.reports).toHaveLength(1);
+  expect(JSON.parse(sent.reports[0]!).brief.description).toBe('Créer une carte bleue');
+  await expect(report.getByRole('button', { name: 'Transmettre au chat' })).toBeDisabled();
+  if (result === 'uncertain') {
+    await report.getByRole('button', { name: 'Autoriser un nouvel envoi' }).click();
+    await expect(report.getByRole('status')).toContainText('doublon');
+    await expect(report.getByRole('button', { name: 'Transmettre au chat' })).toBeEnabled();
+  }
+});
 
 test('le chat préremplit la demande et affiche un fond noir annulable sans modifier la base', async ({ page }) => {
   await page.clock.install({ time: new Date('2026-11-04T12:00:00.000Z') });

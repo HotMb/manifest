@@ -36,6 +36,8 @@ export type EditorTransport = {
   /** Replays the last explicit launch and receives later host notifications. Unsubscribe on close. */
   subscribeLaunchContext?(listener: (context: EditorLaunchContext) => void): () => void;
   commit(command: ApplyOpsCommand): Promise<M0Project>;
+  /** Explicit user action only; uncertain delivery must not be retried automatically. */
+  sendReport?(report: string): Promise<ReportDeliveryResult>;
   readProviderRegistry?(): Promise<ModelProviderRegistry>;
   startChatGPTSignIn?(): Promise<ChatGPTSignInResult>;
   getChatGPTAuthStatus?(): Promise<ChatGPTAuthStatus>;
@@ -52,6 +54,23 @@ export type EditorTransport = {
   recoverExpired?(): Promise<M0Project>;
   close(): Promise<void>;
 };
+
+export type ReportDeliveryResult = { status: 'sent' | 'unavailable' | 'rejected' | 'uncertain' };
+
+/** Host acknowledgement confirms only message acceptance, not model completion. */
+export async function deliverReport(
+  report: string,
+  send?: (report: string) => Promise<{ isError?: boolean }>,
+): Promise<ReportDeliveryResult> {
+  if (!send) return { status: 'unavailable' };
+  if (!report.trim() || new TextEncoder().encode(report).length > 256_000) return { status: 'rejected' };
+  try {
+    const result = await send(report);
+    return { status: result.isError ? 'rejected' : 'sent' };
+  } catch {
+    return { status: 'uncertain' };
+  }
+}
 
 export class TransportError extends Error {
   constructor(public readonly code: string, message: string) { super(message); this.name = 'TransportError'; }
@@ -320,6 +339,10 @@ export async function createMcpTransport(): Promise<EditorTransport> {
   }
   return {
     kind: 'mcp',
+    async sendReport(report) {
+      const capable = app.getHostCapabilities()?.message?.text !== undefined;
+      return deliverReport(report, capable ? (text) => app.sendMessage({ role: 'user', content: [{ type: 'text', text }] }, { timeout: 15000 }) : undefined);
+    },
     subscribeLaunchContext(listener) {
       launchListeners.add(listener);
       if (launchContext) listener(structuredClone(launchContext));

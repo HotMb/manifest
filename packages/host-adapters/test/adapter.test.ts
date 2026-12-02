@@ -1,8 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { initialProject, makeEditCommand, hashSnapshot, type M0Project, type ApplyOpsCommand } from '@design-workbench/m0-contract';
-import { createBrowserTransport, launchContextFromToolResult, projectFromToolResult, readProjectValue, verifiedProject } from '../src/index.ts';
+import { createBrowserTransport, deliverReport, launchContextFromToolResult, projectFromToolResult, readProjectValue, verifiedProject } from '../src/index.ts';
 import { heroProject } from '../../../tests/fixtures/m0-project.ts';
+
+test('transmission explicite : capacité absente, accusé, refus et résultat incertain', async () => {
+  assert.deepEqual(await deliverReport('rapport'), { status: 'unavailable' });
+  let received = '';
+  assert.deepEqual(await deliverReport('rapport exact', async (value) => { received = value; return {}; }), { status: 'sent' });
+  assert.equal(received, 'rapport exact');
+  assert.deepEqual(await deliverReport('rapport', async () => ({ isError: true })), { status: 'rejected' });
+  assert.deepEqual(await deliverReport('rapport', async () => { throw new Error('timeout'); }), { status: 'uncertain' });
+  assert.deepEqual(await deliverReport('', async () => { throw new Error('must not send'); }), { status: 'rejected' });
+});
 
 function edit(project: M0Project, title: string, key: string) {
   const snapshot = structuredClone(project.snapshot);
